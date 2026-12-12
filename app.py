@@ -1,5 +1,4 @@
 import os
-import joblib
 import numpy as np
 import pandas as pd
 import streamlit as st
@@ -47,20 +46,13 @@ def load_dataset():
 
 @st.cache_resource
 def load_models(df):
-    clf_path = "models/model_stress.pkl" if os.path.exists("models/model_stress.pkl") else None
-    reg_path = "models/model_rendement.pkl" if os.path.exists("models/model_rendement.pkl") else None
-
-    if clf_path and reg_path:
-        return joblib.load(clf_path), joblib.load(reg_path), "Modèles pré-entraînés (.pkl)"
-
-    # Repli automatique si les fichiers .pkl ne sont pas encore dans le dépôt
-    train_df = df[df["annee"] < 2025]
-    clf = RandomForestClassifier(n_estimators=200, random_state=42, class_weight="balanced")
+    train_df = df[df["annee"] < 2025].dropna(subset=FEATURES + ["stress_t1", "rendement_tha"])
+    clf = RandomForestClassifier(n_estimators=150, random_state=42, class_weight="balanced")
     clf.fit(train_df[FEATURES], train_df["stress_t1"])
 
-    reg = RandomForestRegressor(n_estimators=200, random_state=42)
+    reg = RandomForestRegressor(n_estimators=150, random_state=42)
     reg.fit(train_df[FEATURES], train_df["rendement_tha"])
-    return clf, reg, "Entraîné à la volée (2020–2024)"
+    return clf, reg, "RandomForest (entraîné sur 2020–2024)"
 
 
 st.title("🌾 Système d'Aide à la Décision Agricole (DIT Agri DSS)")
@@ -123,10 +115,26 @@ pred_rdt = float(reg.predict(x_input)[0])
 
 # Cartes indicateurs
 col1, col2, col3, col4 = st.columns(4)
-col1.metric("Risque de stress (t+1)", "ÉLEVÉ (Alerte)" if pred_stress == 1 else "FAIBLE / NORMAL", f"{proba_stress*100:.1f}% proba")
-col2.metric("Rendement estimé", f"{pred_rdt:.2f} t/ha", f"Référence obs. : {row['rendement_tha']:.2f} t/ha")
-col3.metric("Bilan hydrique 10j", f"{bilan_sim:.1f} mm", f"Pluie {pluie_sim:.1f} - ET0 {et0_sim:.1f}")
-col4.metric("NDVI / LST", f"{ndvi_sim:.2f} / {lst_sim:.1f} °C", f"Source modèle : {model_source}")
+col1.metric(
+    "Risque de stress (t+1)",
+    "ÉLEVÉ (Alerte)" if pred_stress == 1 else "FAIBLE / NORMAL",
+    f"{proba_stress*100:.1f}% proba",
+)
+col2.metric(
+    "Rendement estimé",
+    f"{pred_rdt:.2f} t/ha",
+    f"Référence obs. : {row['rendement_tha']:.2f} t/ha",
+)
+col3.metric(
+    "Bilan hydrique 10j",
+    f"{bilan_sim:.1f} mm",
+    f"Pluie {pluie_sim:.1f} - ET0 {et0_sim:.1f}",
+)
+col4.metric(
+    "NDVI / LST",
+    f"{ndvi_sim:.2f} / {lst_sim:.1f} °C",
+    f"Source modèle : {model_source}",
+)
 
 st.divider()
 
@@ -141,4 +149,20 @@ with c_right:
     st.line_chart(df_sub.set_index("decade")[["pluie_10d", "bilan_hydrique_10d"]])
 
 with st.expander("Voir les données décadaires de la sélection"):
-    st.dataframe(df_sub[["annee", "decade", "pluie_10d", "et0_10d", "bilan_hydrique_10d", "NDVI", "NDWI", "LST", "stress_t1", "rendement_tha"]], use_container_width=True)
+    st.dataframe(
+        df_sub[
+            [
+                "annee",
+                "decade",
+                "pluie_10d",
+                "et0_10d",
+                "bilan_hydrique_10d",
+                "NDVI",
+                "NDWI",
+                "LST",
+                "stress_t1",
+                "rendement_tha",
+            ]
+        ],
+        use_container_width=True,
+    )
