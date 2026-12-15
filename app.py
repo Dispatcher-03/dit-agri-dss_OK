@@ -177,3 +177,39 @@ def load_models(df):
     annees_tri = sorted(df["annee"].dropna().unique().tolist())
     if len(annees_tri) >= 2 and annees_tri[-1] >= 2025:
         annee_cutoff = annees_tri[-1]
+    else:
+        annee_cutoff = 2025
+
+    train_df = df[df["annee"] < annee_cutoff].dropna(subset=FEATURES + ["stress_t1", "rendement_tha"])
+    if train_df.empty:
+        train_df = df.dropna(subset=FEATURES + ["stress_t1", "rendement_tha"])
+
+    clf = RandomForestClassifier(n_estimators=150, random_state=42, class_weight="balanced")
+    clf.fit(train_df[FEATURES], train_df["stress_t1"])
+
+    reg = RandomForestRegressor(n_estimators=150, random_state=42)
+    reg.fit(train_df[FEATURES], train_df["rendement_tha"])
+
+    min_an = int(train_df["annee"].min())
+    max_an = int(train_df["annee"].max())
+    return clf, reg, f"RandomForest (entraîné sur {min_an}–{max_an})"
+
+
+def analyser_variation_historique(
+    df: pd.DataFrame,
+    zone_nom: str,
+    decade: int,
+    valeur_courante: float,
+    colonne: str = "rendement_tha",
+    annee_max_excluse: int | None = None,
+    seuil_variation_pct: float = 15.0,
+) -> dict:
+    masque = (df["zone_nom"] == zone_nom) & (df["decade"] == decade)
+    if annee_max_excluse is not None and "annee" in df.columns:
+        masque = masque & (df["annee"] < annee_max_excluse)
+
+    hist = df.loc[masque, colonne].dropna()
+    if hist.empty:
+        return {
+            "disponible": False,
+            "message": "Histor
