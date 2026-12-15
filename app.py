@@ -213,4 +213,40 @@ def analyser_variation_historique(
     ecart_abs = valeur_courante - moy
     ecart_pct = (ecart_abs / abs(moy) * 100.0) if abs(moy) > 1e-9 else 0.0
 
-    if abs(moy) > 1e-
+    if abs(moy) > 1e-9:
+        variations_pct = (hist - moy).abs() / abs(moy) * 100.0
+        prob_variation_forte = float((variations_pct >= seuil_variation_pct).mean() * 100.0)
+    else:
+        prob_variation_forte = 0.0
+
+    prob_inferieur_ou_egal = float((hist <= valeur_courante).mean() * 100.0)
+
+    if ecart_pct <= -seuil_variation_pct:
+        tendance = f"en retrait notable ({ecart_pct:+.1f}% vs moyenne des années précédentes : {moy:.2f})"
+    elif ecart_pct >= seuil_variation_pct:
+        tendance = f"en hausse notable ({ecart_pct:+.1f}% vs moyenne des années précédentes : {moy:.2f})"
+    else:
+        tendance = f"proche de la normale des années précédentes ({ecart_pct:+.1f}% vs moyenne : {moy:.2f})"
+
+    message = (
+        f"Sur {len(hist)} année(s) antérieure(s) (décade {decade} à {zone_nom}), "
+        f"la valeur est {tendance}. Intervalle typique (P25–P75) : [{p25:.2f} ; {p75:.2f}] "
+        f"(plage : {val_min:.2f} à {val_max:.2f}). "
+        f"Fréquence historique d'un écart ≥ ±{seuil_variation_pct:.0f}% : {prob_variation_forte:.0f}% "
+        f"(rang inférieur ou égal : {prob_inferieur_ou_egal:.0f}%)."
+    )
+
+    return {
+        "disponible": True,
+        "moyenne": moy,
+        "p25": p25,
+        "p75": p75,
+        "min": val_min,
+        "max": val_max,
+        "prob_variation_forte": prob_variation_forte,
+        "prob_inferieur_ou_egal": prob_inferieur_ou_egal,
+        "message": message,
+    }
+
+
+def construire_serie
