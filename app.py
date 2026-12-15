@@ -158,7 +158,7 @@ def load_dataset():
     ]:
         if os.path.exists(path):
             try:
-                df = pd.read_csv(path)
+                df = pd.read_csv(path, sep=None, engine="python")
                 if df.empty:
                     continue
                 if "zone_nom" not in df.columns and "zone_id" in df.columns:
@@ -424,36 +424,4 @@ def construire_serie_combinee_avec_projections(
                 "t_air": float(r["t_air"]),
                 "NDVI": float(r["NDVI"]),
                 "NDWI": float(r["NDWI"]),
-                "LST": float(r["LST"]),
-                "rendement_tha": float(r["rendement_tha"]),
-            }
-    elif inclure_2026_precedent and etat_base:
-        df_2025 = hist_clean[hist_clean["annee"] == 2025]
-        if not df_2025.empty:
-            for _, r in df_2025.iterrows():
-                d = int(r["decade"])
-                if d in etat_base:
-                    etat_base[d] = {
-                        "pluie_10d": float(r["pluie_10d"]),
-                        "et0_10d": float(r["et0_10d"]),
-                        "t_air": float(r["t_air"]),
-                        "NDVI": float(r["NDVI"]),
-                        "NDWI": float(r["NDWI"]),
-                        "LST": float(r["LST"]),
-                        "rendement_tha": float(r["rendement_tha"]),
-                    }
-        lignes_2026_estimees, etat_2026 = simuler_annee_decade(
-            df_zone=df_zone,
-            base_etat=etat_base,
-            clf=clf,
-            reg=reg,
-            zone_nom=zone_nom,
-            annee=2026,
-            type_label="Historique 2026 estimé (base N-1)",
-            params=params,
-        )
-        etat_n_moins_1 = etat_2026
-    else:
-        etat_n_moins_1 = dict(etat_base)
-
-    df_2026_df
+                "LST": float(
