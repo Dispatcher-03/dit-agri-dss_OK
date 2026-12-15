@@ -148,6 +148,48 @@ def enrichir_variations_historiques(df: pd.DataFrame) -> pd.DataFrame:
     return df.sort_values(["zone_nom", "annee", "decade"]).reset_index(drop=True)
 
 
+def generer_dataset_secours() -> pd.DataFrame:
+    rng = np.random.default_rng(42)
+    zones = ["Kousseri", "Maga", "Yagoua", "Maroua", "Mora", "Mokolo"]
+    annees = [2020, 2021, 2022, 2023, 2024, 2025]
+    decades = list(range(15, 33))
+    rows = []
+    for z in zones:
+        for an in annees:
+            prev_ndvi = 0.25
+            prev_pluie = 10.0
+            for d in decades:
+                pic = np.exp(-0.5 * ((d - 23.0) / 3.5) ** 2)
+                pluie = max(0.0, float(rng.normal(12.0 + 95.0 * pic, 18.0)))
+                et0 = max(2.0, float(rng.normal(52.0 - 12.0 * pic, 5.0)))
+                t_air = float(rng.normal(31.5 - 3.2 * pic, 1.5))
+                lst = float(rng.normal(38.0 - 6.5 * pic, 2.5))
+                ndvi = float(np.clip(0.18 + 0.45 * pic + rng.normal(0, 0.04), 0.05, 0.85))
+                ndwi = float(np.clip(-0.15 + 0.35 * pic + rng.normal(0, 0.05), -0.5, 0.6))
+                bilan = pluie - et0
+                stress = 1 if (bilan < -15.0 or lst > 39.5) else 0
+                rdt = max(0.2, float(1.1 + 1.4 * pic + 0.004 * bilan - 0.03 * max(0.0, lst - 36.0) + rng.normal(0, 0.15)))
+                rows.append({
+                    "zone_nom": z,
+                    "annee": an,
+                    "decade": d,
+                    "pluie_10d": round(pluie, 2),
+                    "et0_10d": round(et0, 2),
+                    "t_air": round(t_air, 2),
+                    "bilan_hydrique_10d": round(bilan, 2),
+                    "NDVI": round(ndvi, 4),
+                    "NDWI": round(ndwi, 4),
+                    "LST": round(lst, 2),
+                    "ndvi_lag1": round(prev_ndvi, 4),
+                    "pluie_lag1": round(prev_pluie, 2),
+                    "stress_t1": stress,
+                    "rendement_tha": round(rdt, 2),
+                })
+                prev_ndvi = ndvi
+                prev_pluie = pluie
+    return enrichir_variations_historiques(pd.DataFrame(rows))
+
+
 @st.cache_data
 def load_dataset():
     for path in [
@@ -305,64 +347,3 @@ def simuler_annee_decade(
         probs_row = clf.predict_proba(x_row)[0]
         if hasattr(clf, "classes_") and 1 in list(clf.classes_):
             idx_1 = list(clf.classes_).index(1)
-            proba_stress = float(probs_row[idx_1])
-        else:
-            proba_stress = float(probs_row[-1])
-        pred_stress = int(clf.predict(x_row)[0])
-        pred_rdt = float(max(0.0, reg.predict(x_row)[0]))
-
-        rdt_n1 = float(base_prev["rendement_tha"])
-        pluie_n1 = float(base_prev["pluie_10d"])
-        var_rdt_n1_pct = (
-            round(((pred_rdt - rdt_n1) / abs(rdt_n1)) * 100.0, 1)
-            if abs(rdt_n1) > 1e-9
-            else np.nan
-        )
-        var_pluie_n1_pct = (
-            round(((pluie_sim - pluie_n1) / abs(pluie_n1)) * 100.0, 1)
-            if abs(pluie_n1) > 1e-9
-            else np.nan
-        )
-
-        hist_rdt_d = df_zone[df_zone["decade"] == d]["rendement_tha"].dropna()
-        moy_hist_rdt = float(hist_rdt_d.mean()) if not hist_rdt_d.empty else np.nan
-        var_vs_hist_pct = (
-            round(((pred_rdt - moy_hist_rdt) / abs(moy_hist_rdt)) * 100.0, 1)
-            if pd.notna(moy_hist_rdt) and abs(moy_hist_rdt) > 1e-9
-            else np.nan
-        )
-
-        lignes.append(
-            {
-                "zone_nom": zone_nom,
-                "annee": int(annee),
-                "decade": int(d),
-                "type_donnee": type_label,
-                "pluie_10d": round(pluie_sim, 2),
-                "et0_10d": round(et0_sim, 2),
-                "t_air": round(t_air_sim, 2),
-                "bilan_hydrique_10d": round(bilan_sim, 2),
-                "NDVI": round(ndvi_sim, 4),
-                "NDWI": round(ndwi_sim, 4),
-                "LST": round(lst_sim, 2),
-                "ndvi_lag1": round(ndvi_lag1, 4),
-                "pluie_lag1": round(pluie_lag1, 2),
-                "stress_t1": pred_stress,
-                "proba_stress_pct": round(proba_stress * 100, 1),
-                "rendement_tha": round(pred_rdt, 2),
-                "rendement_tha_var_prev_pct": var_rdt_n1_pct,
-                "pluie_10d_var_prev_pct": var_pluie_n1_pct,
-                "rendement_tha_var_moy_ant_pct": var_vs_hist_pct,
-            }
-        )
-
-        etat_annee_courante[d] = {
-            "pluie_10d": pluie_sim,
-            "et0_10d": et0_sim,
-            "t_air": t_air_sim,
-            "NDVI": ndvi_sim,
-            "NDWI": ndwi_sim,
-            "LST": lst_sim,
-            "rendement_tha": pred_rdt,
-        }
-        prev_ndvi = nd
