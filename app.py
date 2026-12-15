@@ -154,4 +154,19 @@ def enrichir_variations_historiques(df: pd.DataFrame) -> pd.DataFrame:
 @st.cache_data
 def load_dataset():
     for path in [
-        "data/demo_agro_sat
+        "data/demo_agro_sat_2026.csv",
+        "demo_agro_sat_2026.csv",
+        "data/demo_agro_sat.csv",
+        "demo_agro_sat.csv",
+    ]:
+        if os.path.exists(path):
+            try:
+                df = pd.read_csv(path)
+                if df.empty:
+                    continue
+                if "zone_nom" not in df.columns and "zone_id" in df.columns:
+                    df["zone_nom"] = df["zone_id"].map(ZONES_LABELS).fillna(df["zone_id"])
+                return enrichir_variations_historiques(df)
+            except Exception as e:
+                st.warning(f"Lecture impossible de {path} : {e}")
+    return None
