@@ -13,7 +13,7 @@ st.set_page_config(
 st.title("🌾 Système d'Aide à la Décision Agricole (DIT Agri DSS)")
 st.caption(
     "Anticipation du stress hydrique/thermique à t+1 et estimation du rendement (t/ha) — "
-    "Extrême-Nord Cameroun (décades 15 à 32, mois de Mai à Septembre)"
+    "Extrême-Nord Cameroun (décades 15 à 32)"
 )
 
 
@@ -33,58 +33,34 @@ ZONES_LABELS = {
     "Z06": "Mokolo",
 }
 
-# Mapping des décades 15 à 32 sur les mois de Mai à Septembre (3 décades par mois + décades de transition)
-DECADES_MAI_SEPTEMBRE = {
-    15: ("Mai", "Début / 21–31 mai", "Installation / semis précoces (phase de levée)"),
-    16: ("Mai", "1–10 juin (période Mai–Juin)", "Installation / semis précoces (phase de levée)"),
-    17: ("Juin", "11–20 juin", "Installation / semis précoces (phase de levée)"),
-    18: ("Juin", "21–30 juin", "Fin d'installation et levée (semis tardifs / ressemis)"),
-    19: ("Juin", "1–10 juillet (Juin–Juillet)", "Croissance végétative active et tallage"),
-    20: ("Juillet", "11–20 juillet", "Croissance végétative active et tallage"),
-    21: ("Juillet", "21–31 juillet", "Croissance végétative / pic pluviométrique (début)"),
-    22: ("Juillet", "1–10 août (Juillet–Août)", "Croissance végétative et tallage (cœur d'hivernage)"),
-    23: ("Août", "11–20 août", "Phase reproductive (montaison / épiaison / floraison)"),
-    24: ("Août", "21–31 août", "Phase reproductive (floraison / fécondation — sensibilité max.)"),
-    25: ("Août", "1–10 septembre (Août–Septembre)", "Phase reproductive (floraison / fécondation — sensibilité max.)"),
-    26: ("Septembre", "11–20 septembre", "Fin phase reproductive / début remplissage des grains"),
-    27: ("Septembre", "21–30 septembre", "Remplissage des grains et maturation physiologique"),
-    28: ("Septembre", "1–10 octobre (fin Septembre)", "Remplissage des grains et maturation physiologique"),
-    29: ("Septembre", "11–20 octobre (fin Septembre)", "Maturation physiologique / retrait des pluies"),
-    30: ("Septembre", "21–31 octobre (fin Septembre)", "Maturation / pré-récolte"),
-    31: ("Septembre", "1–10 novembre (fin Septembre)", "Maturation tardive et récoltes"),
-    32: ("Septembre", "11–20 novembre (fin Septembre)", "Fin de campagne agricole et récoltes"),
+SIGNIFICATION_DECADES = {
+    15: ("21–31 mai", "Installation / semis précoces (phase de levée)"),
+    16: ("1–10 juin", "Installation / semis précoces (phase de levée)"),
+    17: ("11–20 juin", "Installation / semis précoces (phase de levée)"),
+    18: ("21–30 juin", "Fin d'installation et levée (semis tardifs / ressemis)"),
+    19: ("1–10 juillet", "Croissance végétative active et tallage"),
+    20: ("11–20 juillet", "Croissance végétative active et tallage"),
+    21: ("21–31 juillet", "Croissance végétative / pic pluviométrique (début)"),
+    22: ("1–10 août", "Croissance végétative et tallage (cœur d'hivernage)"),
+    23: ("11–20 août", "Phase reproductive (montaison / épiaison / floraison)"),
+    24: ("21–31 août", "Phase reproductive (floraison / fécondation — sensibilité max.)"),
+    25: ("1–10 septembre", "Phase reproductive (floraison / fécondation — sensibilité max.)"),
+    26: ("11–20 septembre", "Fin phase reproductive / début remplissage des grains"),
+    27: ("21–30 septembre", "Remplissage des grains et maturation physiologique"),
+    28: ("1–10 octobre", "Remplissage des grains et maturation physiologique"),
+    29: ("11–20 octobre", "Maturation physiologique / retrait des pluies"),
+    30: ("21–31 octobre", "Maturation / pré-récolte"),
+    31: ("1–10 novembre", "Maturation tardive et récoltes"),
+    32: ("11–20 novembre", "Fin de campagne agricole et récoltes"),
 }
-
-MOIS_ORDRE = ["Mai", "Juin", "Juillet", "Août", "Septembre"]
-
-
-def obtenir_mois_decade(decade: int) -> str:
-    d = int(decade)
-    if d in DECADES_MAI_SEPTEMBRE:
-        return DECADES_MAI_SEPTEMBRE[d][0]
-    if d <= 16:
-        return "Mai"
-    if d <= 19:
-        return "Juin"
-    if d <= 22:
-        return "Juillet"
-    if d <= 25:
-        return "Août"
-    return "Septembre"
 
 
 def formater_aide_decade(decade: int) -> str:
-    d = int(decade)
-    mois, periode, phase = DECADES_MAI_SEPTEMBRE.get(
-        d,
-        (obtenir_mois_decade(d), "Période décadaire (10 jours)", "Suivi agro-climatique et phénologique"),
+    periode, phase = SIGNIFICATION_DECADES.get(
+        int(decade),
+        ("Période décadaire (10 jours)", "Suivi agro-climatique et phénologique"),
     )
-    return f"Décade {d} — Mois : {mois} ({periode}) — {phase}."
-
-
-def formater_libelle_decade_mois(decade: int) -> str:
-    d = int(decade)
-    return f"Déc. {d} ({obtenir_mois_decade(d)})"
+    return f"Décade {int(decade)} ({periode}) — {phase}."
 
 
 FEATURES = [
@@ -144,7 +120,6 @@ def enrichir_variations_historiques(df: pd.DataFrame) -> pd.DataFrame:
     df["annee"] = pd.to_numeric(df["annee"], errors="coerce")
     df["decade"] = pd.to_numeric(df["decade"], errors="coerce")
     df = df.dropna(subset=["annee", "decade"]).sort_values(["zone_nom", "decade", "annee"]).reset_index(drop=True)
-    df["mois_campagne"] = df["decade"].apply(lambda x: obtenir_mois_decade(int(x)))
 
     colonnes_cibles = [
         c for c in ["rendement_tha", "pluie_10d", "bilan_hydrique_10d", "NDVI", "LST"] if c in df.columns
@@ -214,7 +189,6 @@ def generer_dataset_secours() -> pd.DataFrame:
                         "zone_nom": z,
                         "annee": an,
                         "decade": d,
-                        "mois_campagne": obtenir_mois_decade(d),
                         "pluie_10d": round(pluie, 2),
                         "et0_10d": round(et0, 2),
                         "t_air": round(t_air, 2),
@@ -320,9 +294,8 @@ def analyser_variation_historique(
     else:
         tendance = f"proche de la normale des années précédentes ({ecart_pct:+.1f}% vs moyenne : {moy:.2f})"
 
-    mois_label = obtenir_mois_decade(decade)
     message = (
-        f"Sur {len(hist)} année(s) antérieure(s) (décade {decade} — {mois_label} à {zone_nom}), "
+        f"Sur {len(hist)} année(s) antérieure(s) (décade {decade} à {zone_nom}), "
         f"la valeur est {tendance}. Intervalle typique (P25–P75) : [{p25:.2f} ; {p75:.2f}] "
         f"(plage : {val_min:.2f} à {val_max:.2f}). "
         f"Fréquence historique d'un écart ≥ ±{seuil_variation_pct:.0f}% : {prob_variation_forte:.0f}% "
@@ -423,7 +396,6 @@ def simuler_annee_decade(
                 "zone_nom": zone_nom,
                 "annee": int(annee),
                 "decade": int(d),
-                "mois_campagne": obtenir_mois_decade(int(d)),
                 "type_donnee": type_label,
                 "pluie_10d": round(pluie_sim, 2),
                 "et0_10d": round(et0_sim, 2),
@@ -469,7 +441,6 @@ def construire_serie_combinee_avec_projections(
 ) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
     params = SCENARIOS_FUTURS[scenario_nom]
     df_zone = df_hist[df_hist["zone_nom"] == zone_nom].sort_values(["annee", "decade"]).copy()
-    df_zone["mois_campagne"] = df_zone["decade"].apply(lambda x: obtenir_mois_decade(int(x)))
 
     hist_clean = df_zone.copy()
     hist_clean["type_donnee"] = np.where(
@@ -611,30 +582,16 @@ try:
 
     annee_future = int(st.sidebar.selectbox("Année projetée", [2027, 2028, 2029, 2030]))
     scenario_choisi = st.sidebar.selectbox("Scénario climatique", list(SCENARIOS_FUTURS.keys()))
-
-    mois_choisi = st.sidebar.selectbox(
-        "Mois (Mai à Septembre)",
-        ["Tous (Décades 15–32)"] + MOIS_ORDRE,
-        index=0,
-    )
-
-    if mois_choisi == "Tous (Décades 15–32)":
-        decades_filtrees = list(range(15, 33))
-    else:
-        decades_filtrees = [d for d in range(15, 33) if obtenir_mois_decade(d) == mois_choisi]
-        if not decades_filtrees:
-            decades_filtrees = list(range(15, 33))
-
     decade_focus = int(
         st.sidebar.slider(
             "Décade d'inspection (15–32)",
-            min_value=min(decades_filtrees),
-            max_value=max(decades_filtrees),
-            value=22 if 22 in decades_filtrees else decades_filtrees[len(decades_filtrees) // 2],
-            format="%d",
+            15,
+            32,
+            22,
             help=(
-                "Décades 15–32 réparties sur les mois de Mai à Septembre : "
-                "Mai (15–16), Juin (17–19), Juillet (20–22), Août (23–25), Septembre (26–32)."
+                "Passez la souris pour voir la signification de chaque décade (15 à 32) : "
+                "15–18 = levée/semis ; 19–22 = croissance/tallage ; 23–26 = floraison/reproduction ; "
+                "27–32 = remplissage/maturation/récoltes."
             ),
         )
     )
@@ -651,7 +608,7 @@ try:
     )
 
     df_reel_zone = df_precedent_et_hist[df_precedent_et_hist["zone_nom"] == zone_choisie].sort_values(["annee", "decade"])
-    with st.expander(f"Données historiques — {zone_choisie} (Mai–Septembre, décades 15–32)", expanded=False):
+    with st.expander(f"Données historiques — {zone_choisie}", expanded=False):
         if not df_reel_zone.empty:
             df_hist_annuel = (
                 df_reel_zone.groupby(["annee", "type_donnee"], as_index=False)
@@ -673,26 +630,6 @@ try:
             st.markdown("**Synthèse annuelle (Série jusqu'à 2026)**")
             afficher_dataframe_compatible(df_hist_annuel)
 
-            st.markdown("**Synthèse mensuelle (Mai à Septembre — décades 15–32)**")
-            df_hist_mois = (
-                df_reel_zone.groupby(["mois_campagne", "type_donnee"], as_index=False)
-                .agg(
-                    decades_couvertes=("decade", "nunique"),
-                    rendement_moy_tha=("rendement_tha", "mean"),
-                    pluie_moy_10d_mm=("pluie_10d", "mean"),
-                    bilan_moy_10d_mm=("bilan_hydrique_10d", "mean"),
-                    ndvi_moy=("NDVI", "mean"),
-                    lst_moy=("LST", "mean"),
-                )
-            )
-            df_hist_mois["ordre_mois"] = df_hist_mois["mois_campagne"].apply(
-                lambda m: MOIS_ORDRE.index(m) if m in MOIS_ORDRE else 99
-            )
-            df_hist_mois = df_hist_mois.sort_values(["ordre_mois", "type_donnee"]).drop(columns=["ordre_mois"])
-            for col_r, nd in [("rendement_moy_tha", 2), ("pluie_moy_10d_mm", 1), ("bilan_moy_10d_mm", 1), ("ndvi_moy", 3), ("lst_moy", 1)]:
-                df_hist_mois[col_r] = df_hist_mois[col_r].round(nd)
-            afficher_dataframe_compatible(df_hist_mois)
-
             st.markdown("**Détail décadaire (Série jusqu'à 2026)**")
             afficher_dataframe_compatible(df_reel_zone)
         else:
@@ -700,12 +637,11 @@ try:
 
     st.divider()
 
-    mois_focus = obtenir_mois_decade(decade_focus)
-    st.subheader(f"📊 Tableau de bord — Projection {annee_future} ({zone_choisie} · {mois_focus}, déc. {decade_focus})")
+    st.subheader(f"📊 Tableau de bord — Projection {annee_future} ({zone_choisie})")
     titre_plage = f"2027–{annee_future}" if annee_future > 2027 else f"{annee_future}"
     st.info(
         f"**Simulation exploratoire par scénarios ({titre_plage}) — {zone_choisie}** :  "
-        f"décades 15 à 32 suivies sur la fenêtre Mai–Septembre, chaque année suivante étant simulée en chaîne "
+        f"puis chaque année suivante est simulée en chaîne "
         f"sous le scénario *« {scenario_choisi} »* (à titre exploratoire, distinct des métriques validées sur le passé). "
         f"Les années supérieures à 2027 sont estimées en considérant la progression de l'année N-1."
     )
@@ -720,17 +656,16 @@ try:
         sel_dec = df_annee_cible[df_annee_cible["decade"] == decade_focus]
         row_p = sel_dec.iloc[0] if not sel_dec.empty else df_annee_cible.iloc[0]
         decade_affichee = int(row_p["decade"])
-        mois_affiche = obtenir_mois_decade(decade_affichee)
 
         var_n1_txt = (
             f"vs N-1 ({annee_future - 1}) : {row_p['rendement_tha_var_prev_pct']:+.1f}%"
             if pd.notna(row_p.get("rendement_tha_var_prev_pct"))
-            else f"{formater_libelle_decade_mois(decade_affichee)} : {row_p['rendement_tha']:.2f} t/ha"
+            else f"Déc. {decade_affichee} : {row_p['rendement_tha']:.2f} t/ha"
         )
 
         col1, col2, col3, col4 = st.columns(4)
         col1.metric(
-            f"Risque stress t+1 ({annee_future}, {formater_libelle_decade_mois(decade_affichee)})",
+            f"Risque stress t+1 ({annee_future}, déc. {decade_affichee})",
             "ÉLEVÉ (Alerte)" if int(row_p["stress_t1"]) == 1 else "FAIBLE / NORMAL",
             f"{row_p['proba_stress_pct']:.1f}% proba",
         )
@@ -742,10 +677,10 @@ try:
         col3.metric(
             f"Décades en alerte ({annee_future})",
             f"{int(df_annee_cible['stress_t1'].sum())} / {len(df_annee_cible)}",
-            f"Bilan {formater_libelle_decade_mois(decade_affichee)} : {row_p['bilan_hydrique_10d']:.1f} mm",
+            f"Bilan déc. {decade_affichee} : {row_p['bilan_hydrique_10d']:.1f} mm",
         )
         col4.metric(
-            f"NDVI / LST ({formater_libelle_decade_mois(decade_affichee)})",
+            f"NDVI / LST (déc. {decade_affichee})",
             f"{row_p['NDVI']:.2f} / {row_p['LST']:.1f} °C",
             f"Source modèle : {model_source}",
         )
@@ -760,16 +695,13 @@ try:
             seuil_variation_pct=15.0,
         )
         if diag_proj["disponible"]:
-            st.caption(
-                f"📈 **Comparaison aux années précédentes (décade {decade_affichee} — {mois_affiche}, t/ha)** — "
-                f"{diag_proj['message']}"
-            )
+            st.caption(f"📈 **Comparaison aux années précédentes (décade {decade_affichee}, t/ha)** — {diag_proj['message']}")
     else:
         st.warning("Aucune projection générée pour les paramètres sélectionnés.")
 
     st.divider()
 
-    st.subheader(f"Série unifiée Projections {annee_future} — {zone_choisie} (Mai–Septembre)")
+    st.subheader(f"Série unifiée Projections {annee_future} — {zone_choisie}")
     if not df_combine.empty:
         df_annuel_combine = (
             df_combine.groupby(["annee", "type_donnee"], as_index=False)
@@ -806,28 +738,6 @@ try:
 
         st.markdown("**Synthèse annuelle combinée**")
         afficher_dataframe_compatible(df_annuel_combine)
-
-        st.markdown(f"**Synthèse mensuelle (Mai à Septembre) — Année {annee_future}**")
-        df_mois_cible = (
-            df_combine[df_combine["annee"] == annee_future]
-            .groupby(["mois_campagne", "type_donnee"], as_index=False)
-            .agg(
-                decades_couvertes=("decade", "nunique"),
-                rendement_moy_tha=("rendement_tha", "mean"),
-                pluie_cumulee_mm=("pluie_10d", "sum"),
-                bilan_cumule_mm=("bilan_hydrique_10d", "sum"),
-                decades_alerte=("stress_t1", "sum"),
-            )
-        )
-        if not df_mois_cible.empty:
-            df_mois_cible["ordre_mois"] = df_mois_cible["mois_campagne"].apply(
-                lambda m: MOIS_ORDRE.index(m) if m in MOIS_ORDRE else 99
-            )
-            df_mois_cible = df_mois_cible.sort_values(["ordre_mois", "type_donnee"]).drop(columns=["ordre_mois"])
-            df_mois_cible["rendement_moy_tha"] = df_mois_cible["rendement_moy_tha"].round(2)
-            df_mois_cible["pluie_cumulee_mm"] = df_mois_cible["pluie_cumulee_mm"].round(1)
-            df_mois_cible["bilan_cumule_mm"] = df_mois_cible["bilan_cumule_mm"].round(1)
-            afficher_dataframe_compatible(df_mois_cible)
 
         st.download_button(
             label="⬇️ Télécharger la série unifiée (CSV)",
