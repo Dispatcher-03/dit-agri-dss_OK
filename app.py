@@ -249,7 +249,6 @@ if df is None:
 
 clf, reg, model_source = load_models(df)
 
-# Barre latérale de filtrage, simulation et projection
 st.sidebar.header("Paramètres d'analyse")
 mode_analyse = st.sidebar.radio(
     "Mode d'analyse",
@@ -297,7 +296,6 @@ if mode_analyse == "Historique & Simulation (2020–2025)":
     pred_stress = int(clf.predict(x_input)[0])
     pred_rdt = float(reg.predict(x_input)[0])
 
-    # Cartes indicateurs
     col1, col2, col3, col4 = st.columns(4)
     col1.metric(
         "Risque de stress (t+1)",
@@ -334,7 +332,6 @@ if mode_analyse == "Historique & Simulation (2020–2025)":
 
     st.divider()
 
-    # Graphiques de suivi décadaire
     st.subheader(f"Évolution décadaire — {zone_choisie} ({annee_choisie})")
     c_left, c_right = st.columns(2)
     with c_left:
@@ -364,4 +361,63 @@ if mode_analyse == "Historique & Simulation (2020–2025)":
         )
 
 else:
-    annee_future = st.sidebar.selectbox("Année projetée", [2027, 2028, 2
+    annee_future = st.sidebar.selectbox("Année projetée", [2027, 2028, 2029, 2030])
+    scenario_choisi = st.sidebar.selectbox("Scénario climatique", list(SCENARIOS_FUTURS.keys()))
+    decade_focus = st.sidebar.slider("Décade d'inspection (15–32)", 15, 32, 22)
+
+    st.info(
+        f"**Projection conditionnelle ({annee_future}) — {zone_choisie}** : calculée à partir de la "
+        f"moyenne décadaire historique de la commune et du scénario *« {scenario_choisi} »*. "
+        "Il s'agit d'une simulation prospective sous hypothèse climatique, non d'une observation réelle."
+    )
+
+    df_proj = projeter_campagne_future(df, clf, reg, zone_choisie, annee_future, scenario_choisi)
+    row_p = df_proj[df_proj["decade"] == decade_focus].iloc[0]
+
+    col1, col2, col3, col4 = st.columns(4)
+    col1.metric(
+        f"Risque stress t+1 (déc. {decade_focus})",
+        "ÉLEVÉ (Alerte)" if row_p["stress_t1_pred"] == 1 else "FAIBLE / NORMAL",
+        f"{row_p['proba_stress_pct']:.1f}% proba",
+    )
+    col2.metric(
+        "Rendement moyen projeté",
+        f"{df_proj['rendement_tha'].mean():.2f} t/ha",
+        f"Déc. {decade_focus} : {row_p['rendement_tha']:.2f} t/ha",
+    )
+    col3.metric(
+        "Décades en alerte stress",
+        f"{int(df_proj['stress_t1_pred'].sum())} / {len(df_proj)}",
+        f"Bilan déc. {decade_focus} : {row_p['bilan_hydrique_10d']:.1f} mm",
+    )
+    col4.metric(
+        f"NDVI / LST (déc. {decade_focus})",
+        f"{row_p['NDVI']:.2f} / {row_p['LST']:.1f} °C",
+        f"Source modèle : {model_source}",
+    )
+
+    diag_proj = analyser_variation_historique(
+        df=df,
+        zone_nom=zone_choisie,
+        decade=int(decade_focus),
+        valeur_courante=float(row_p["rendement_tha"]),
+        colonne="rendement_tha",
+        annee_max_excluse=None,
+        seuil_variation_pct=15.0,
+    )
+    if diag_proj["disponible"]:
+        st.caption(f"📊 **Rendement projeté décade {decade_focus} (t/ha)** — {diag_proj['message']}")
+
+    st.divider()
+
+    st.subheader(f"Projection décadaire — {zone_choisie} ({annee_future})")
+    c_left, c_right = st.columns(2)
+    with c_left:
+        st.markdown("**Rendement projeté (t/ha) et Probabilité de stress (%)**")
+        st.line_chart(df_proj.set_index("decade")[["rendement_tha", "proba_stress_pct"]])
+    with c_right:
+        st.markdown("**Pluie projetée (mm) et Bilan hydrique (mm)**")
+        st.line_chart(df_proj.set_index("decade")[["pluie_10d", "bilan_hydrique_10d"]])
+
+    with st.expander("Voir le tableau complet de projection décadaire"):
+        st.dataframe(df_proj, use_container_width=True)
