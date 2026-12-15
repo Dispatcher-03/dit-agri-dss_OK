@@ -255,40 +255,4 @@ def construire_serie_combinee_avec_projections(
     reg,
     zone_nom: str,
     annee_cible: int,
-    scenario_nom: str,
-) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """
-    Construit une projection chaînée année par année depuis la dernière année réelle
-    jusqu'à `annee_cible` (chaque année N utilise l'année N-1 estimée en attendant les données réelles),
-    puis retourne (df_projections_uniquement, df_combine_historique_et_futur).
-    """
-    params = SCENARIOS_FUTURS[scenario_nom]
-    df_zone = df_hist[df_hist["zone_nom"] == zone_nom].sort_values(["annee", "decade"]).copy()
-
-    hist_clean = df_zone.copy()
-    hist_clean["type_donnee"] = "Historique (Réel)"
-    hist_clean["proba_stress_pct"] = np.where(
-        hist_clean["stress_t1"].notna(),
-        np.where(hist_clean["stress_t1"] == 1, 80.0, 20.0),
-        np.nan,
-    )
-
-    ref_decade = (
-        df_zone.groupby("decade", as_index=False)[
-            ["pluie_10d", "et0_10d", "t_air", "NDVI", "NDWI", "LST", "rendement_tha"]
-        ]
-        .mean()
-        .sort_values("decade")
-    )
-
-    derniere_annee_reelle = int(df_zone["annee"].max()) if not df_zone.empty else 2025
-    debut_projection = max(derniere_annee_reelle + 1, 2027)
-
-    lignes_proj = []
-
-    if annee_cible >= debut_projection:
-        etat_n_moins_1 = {
-            int(r["decade"]): {
-                "pluie_10d": float(r["pluie_10d"]),
-                "et0_10d": float(r["et0_10d"]),
-                "t_air": float(r["t_air"]),
+    scenario_nom:
