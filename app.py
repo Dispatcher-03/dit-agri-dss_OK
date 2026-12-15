@@ -146,4 +146,12 @@ def enrichir_variations_historiques(df: pd.DataFrame) -> pd.DataFrame:
             var_moy_ant_pct.extend(pct_moy.tolist())
 
         df[f"{col}_var_prev_pct"] = np.round(var_prev_pct, 1)
-        df[f"{col}_var_moy_ant
+        df[f"{col}_var_moy_ant_pct"] = np.round(var_moy_ant_pct, 1)
+
+    return df.sort_values(["zone_nom", "annee", "decade"]).reset_index(drop=True)
+
+
+@st.cache_data
+def load_dataset():
+    for path in [
+        "data/demo_agro_sat
