@@ -134,37 +134,4 @@ def enrichir_variations_historiques(df: pd.DataFrame) -> pd.DataFrame:
                 np.nan,
             )
             pct_moy = np.where(
-                moy_prev_s.notna() & (moy_prev_s.abs() > 1e-9),
-                ((s - moy_prev_s) / moy_prev_s.abs()) * 100.0,
-                np.nan,
-            )
-
-            var_prev_pct.extend(pct_prev.tolist())
-            var_moy_ant_pct.extend(pct_moy.tolist())
-
-        df[f"{col}_var_prev_pct"] = np.round(var_prev_pct, 1)
-        df[f"{col}_var_moy_ant_pct"] = np.round(var_moy_ant_pct, 1)
-
-    return df.sort_values(["zone_nom", "annee", "decade"]).reset_index(drop=True)
-
-
-@st.cache_data
-def load_dataset():
-    for path in ["data/demo_agro_sat.csv", "demo_agro_sat.csv"]:
-        if os.path.exists(path):
-            df = pd.read_csv(path)
-            if "zone_nom" not in df.columns and "zone_id" in df.columns:
-                df["zone_nom"] = df["zone_id"].map(ZONES_LABELS).fillna(df["zone_id"])
-            return enrichir_variations_historiques(df)
-    return None
-
-
-@st.cache_resource
-def load_models(df):
-    annees_tri = sorted(df["annee"].dropna().unique().tolist())
-    if len(annees_tri) >= 2 and annees_tri[-1] >= 2025:
-        annee_cutoff = annees_tri[-1]
-    else:
-        annee_cutoff = 2025
-
-    train_df = df[df["annee"]
+                moy_prev_s.notna
