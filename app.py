@@ -32,6 +32,41 @@ FEATURES = [
     "pluie_lag1",
 ]
 
+SCENARIOS_FUTURS = {
+    "Année normale (climatologie historique)": {
+        "pluie_mult": 1.00,
+        "et0_mult": 1.00,
+        "lst_delta": 0.0,
+        "t_air_delta": 0.0,
+        "ndvi_mult": 1.00,
+        "ndwi_delta": 0.0,
+    },
+    "Sécheresse sévère (-35% pluie, +2.5°C LST)": {
+        "pluie_mult": 0.65,
+        "et0_mult": 1.12,
+        "lst_delta": 2.5,
+        "t_air_delta": 1.5,
+        "ndvi_mult": 0.88,
+        "ndwi_delta": -0.08,
+    },
+    "Démarrage tardif / poche de sécheresse": {
+        "pluie_mult": 0.75,
+        "et0_mult": 1.08,
+        "lst_delta": 1.8,
+        "t_air_delta": 1.0,
+        "ndvi_mult": 0.92,
+        "ndwi_delta": -0.05,
+    },
+    "Hivernage humide (+20% pluie, -1.0°C LST)": {
+        "pluie_mult": 1.20,
+        "et0_mult": 0.95,
+        "lst_delta": -1.0,
+        "t_air_delta": -0.6,
+        "ndvi_mult": 1.06,
+        "ndwi_delta": 0.05,
+    },
+}
+
 
 @st.cache_data
 def load_dataset():
@@ -55,10 +90,86 @@ def load_models(df):
     return clf, reg, "RandomForest (entraîné sur 2020–2024)"
 
 
+def projeter_campagne_future(df, clf, reg, zone_nom, annee_cible, scenario_nom):
+    params = SCENARIOS_FUTURS[scenario_nom]
+    df_zone = df[df["zone_nom"] == zone_nom]
+
+    base_decade = (
+        df_zone.groupby("decade", as_index=False)[
+            ["pluie_10d", "et0_10d", "t_air", "NDVI", "NDWI", "LST"]
+        ]
+        .mean()
+        .sort_values("decade")
+    )
+
+    lignes = []
+    prev_ndvi = None
+    prev_pluie = None
+
+    for _, r in base_decade.iterrows():
+        d = int(r["decade"])
+        pluie_sim = max(0.0, float(r["pluie_10d"]) * params["pluie_mult"])
+        et0_sim = max(0.1, float(r["et0_10d"]) * params["et0_mult"])
+        t_air_sim = float(r["t_air"]) + params["t_air_delta"]
+        lst_sim = float(r["LST"]) + params["lst_delta"]
+        ndvi_sim = float(np.clip(r["NDVI"] * params["ndvi_mult"], -1.0, 1.0))
+        ndwi_sim = float(np.clip(r["NDWI"] + params["ndwi_delta"], -1.0, 1.0))
+        bilan_sim = pluie_sim - et0_sim
+
+        ndvi_lag1 = ndvi_sim if prev_ndvi is None else prev_ndvi
+        pluie_lag1 = pluie_sim if prev_pluie is None else prev_pluie
+
+        x_row = pd.DataFrame(
+            [
+                {
+                    "decade": float(d),
+                    "pluie_10d": pluie_sim,
+                    "et0_10d": et0_sim,
+                    "t_air": t_air_sim,
+                    "bilan_hydrique_10d": bilan_sim,
+                    "NDVI": ndvi_sim,
+                    "NDWI": ndwi_sim,
+                    "LST": lst_sim,
+                    "ndvi_lag1": ndvi_lag1,
+                    "pluie_lag1": pluie_lag1,
+                }
+            ]
+        )[FEATURES]
+
+        proba_stress = float(clf.predict_proba(x_row)[0][1])
+        pred_stress = int(clf.predict(x_row)[0])
+        pred_rdt = float(max(0.0, reg.predict(x_row)[0]))
+
+        lignes.append(
+            {
+                "zone_nom": zone_nom,
+                "annee": int(annee_cible),
+                "decade": d,
+                "pluie_10d": round(pluie_sim, 2),
+                "et0_10d": round(et0_sim, 2),
+                "t_air": round(t_air_sim, 2),
+                "bilan_hydrique_10d": round(bilan_sim, 2),
+                "NDVI": round(ndvi_sim, 4),
+                "NDWI": round(ndwi_sim, 4),
+                "LST": round(lst_sim, 2),
+                "ndvi_lag1": round(ndvi_lag1, 4),
+                "pluie_lag1": round(pluie_lag1, 2),
+                "stress_t1_pred": pred_stress,
+                "proba_stress_pct": round(proba_stress * 100, 1),
+                "rendement_tha": round(pred_rdt, 2),
+            }
+        )
+
+        prev_ndvi = ndvi_sim
+        prev_pluie = pluie_sim
+
+    return pd.DataFrame(lignes)
+
+
 st.title("🌾 Système d'Aide à la Décision Agricole (DIT Agri DSS)")
 st.caption(
     "Anticipation du stress hydrique/thermique à t+1 et estimation du rendement (t/ha) — "
-    "Extrême-Nord Cameroun (2020–2025, décades 15 à 32)"
+    "Extrême-Nord Cameroun (décades 15 à 32)"
 )
 
 df = load_dataset()
@@ -71,98 +182,151 @@ if df is None:
 
 clf, reg, model_source = load_models(df)
 
-# Barre latérale de filtrage et simulation
 st.sidebar.header("Paramètres d'analyse")
+mode_analyse = st.sidebar.radio(
+    "Mode d'analyse",
+    ["Historique & Simulation (2020–2025)", "Projection future (2027+)"],
+)
+
 zones_dispo = sorted(df["zone_nom"].dropna().unique().tolist())
 zone_choisie = st.sidebar.selectbox("Commune / Zone", zones_dispo)
 
-annees_dispo = sorted(df["annee"].dropna().unique().tolist(), reverse=True)
-annee_choisie = st.sidebar.selectbox("Année", annees_dispo)
+if mode_analyse == "Historique & Simulation (2020–2025)":
+    annees_dispo = sorted(df["annee"].dropna().unique().tolist(), reverse=True)
+    annee_choisie = st.sidebar.selectbox("Année", annees_dispo)
 
-df_sub = df[(df["zone_nom"] == zone_choisie) & (df["annee"] == annee_choisie)].sort_values("decade")
-decades_dispo = df_sub["decade"].tolist()
-decade_choisie = st.sidebar.selectbox("Décade (15–32)", decades_dispo)
+    df_sub = df[(df["zone_nom"] == zone_choisie) & (df["annee"] == annee_choisie)].sort_values("decade")
+    decades_dispo = df_sub["decade"].tolist()
+    decade_choisie = st.sidebar.selectbox("Décade (15–32)", decades_dispo)
 
-row = df_sub[df_sub["decade"] == decade_choisie].iloc[0]
+    row = df_sub[df_sub["decade"] == decade_choisie].iloc[0]
 
-st.sidebar.subheader("Simulation de scénario")
-pluie_sim = st.sidebar.slider("Pluie décadaire (mm)", 0.0, 250.0, float(row["pluie_10d"]), step=1.0)
-et0_sim = st.sidebar.slider("ET0 décadaire (mm)", 10.0, 90.0, float(row["et0_10d"]), step=0.5)
-lst_sim = st.sidebar.slider("LST (°C)", 15.0, 50.0, float(row["LST"]), step=0.5)
-ndvi_sim = st.sidebar.slider("NDVI", 0.0, 0.9, float(np.clip(row["NDVI"], 0.0, 0.9)), step=0.01)
+    st.sidebar.subheader("Simulation de scénario")
+    pluie_sim = st.sidebar.slider("Pluie décadaire (mm)", 0.0, 250.0, float(row["pluie_10d"]), step=1.0)
+    et0_sim = st.sidebar.slider("ET0 décadaire (mm)", 10.0, 90.0, float(row["et0_10d"]), step=0.5)
+    lst_sim = st.sidebar.slider("LST (°C)", 15.0, 50.0, float(row["LST"]), step=0.5)
+    ndvi_sim = st.sidebar.slider("NDVI", 0.0, 0.9, float(np.clip(row["NDVI"], 0.0, 0.9)), step=0.01)
 
-bilan_sim = pluie_sim - et0_sim
-x_input = pd.DataFrame(
-    [
-        {
-            "decade": float(row["decade"]),
-            "pluie_10d": pluie_sim,
-            "et0_10d": et0_sim,
-            "t_air": float(row["t_air"]),
-            "bilan_hydrique_10d": bilan_sim,
-            "NDVI": ndvi_sim,
-            "NDWI": float(row["NDWI"]),
-            "LST": lst_sim,
-            "ndvi_lag1": float(row["ndvi_lag1"]),
-            "pluie_lag1": float(row["pluie_lag1"]),
-        }
-    ]
-)[FEATURES]
+    bilan_sim = pluie_sim - et0_sim
+    x_input = pd.DataFrame(
+        [
+            {
+                "decade": float(row["decade"]),
+                "pluie_10d": pluie_sim,
+                "et0_10d": et0_sim,
+                "t_air": float(row["t_air"]),
+                "bilan_hydrique_10d": bilan_sim,
+                "NDVI": ndvi_sim,
+                "NDWI": float(row["NDWI"]),
+                "LST": lst_sim,
+                "ndvi_lag1": float(row["ndvi_lag1"]),
+                "pluie_lag1": float(row["pluie_lag1"]),
+            }
+        ]
+    )[FEATURES]
 
-proba_stress = float(clf.predict_proba(x_input)[0][1])
-pred_stress = int(clf.predict(x_input)[0])
-pred_rdt = float(reg.predict(x_input)[0])
+    proba_stress = float(clf.predict_proba(x_input)[0][1])
+    pred_stress = int(clf.predict(x_input)[0])
+    pred_rdt = float(reg.predict(x_input)[0])
 
-# Cartes indicateurs
-col1, col2, col3, col4 = st.columns(4)
-col1.metric(
-    "Risque de stress (t+1)",
-    "ÉLEVÉ (Alerte)" if pred_stress == 1 else "FAIBLE / NORMAL",
-    f"{proba_stress*100:.1f}% proba",
-)
-col2.metric(
-    "Rendement estimé",
-    f"{pred_rdt:.2f} t/ha",
-    f"Référence obs. : {row['rendement_tha']:.2f} t/ha",
-)
-col3.metric(
-    "Bilan hydrique 10j",
-    f"{bilan_sim:.1f} mm",
-    f"Pluie {pluie_sim:.1f} - ET0 {et0_sim:.1f}",
-)
-col4.metric(
-    "NDVI / LST",
-    f"{ndvi_sim:.2f} / {lst_sim:.1f} °C",
-    f"Source modèle : {model_source}",
-)
-
-st.divider()
-
-# Graphiques de suivi décadaire
-st.subheader(f"Évolution décadaire — {zone_choisie} ({annee_choisie})")
-c_left, c_right = st.columns(2)
-with c_left:
-    st.markdown("**NDVI et NDWI (décades 15 à 32)**")
-    st.line_chart(df_sub.set_index("decade")[["NDVI", "NDWI"]])
-with c_right:
-    st.markdown("**Pluie 10j (mm) et Bilan hydrique (mm)**")
-    st.line_chart(df_sub.set_index("decade")[["pluie_10d", "bilan_hydrique_10d"]])
-
-with st.expander("Voir les données décadaires de la sélection"):
-    st.dataframe(
-        df_sub[
-            [
-                "annee",
-                "decade",
-                "pluie_10d",
-                "et0_10d",
-                "bilan_hydrique_10d",
-                "NDVI",
-                "NDWI",
-                "LST",
-                "stress_t1",
-                "rendement_tha",
-            ]
-        ],
-        use_container_width=True,
+    col1, col2, col3, col4 = st.columns(4)
+    col1.metric(
+        "Risque de stress (t+1)",
+        "ÉLEVÉ (Alerte)" if pred_stress == 1 else "FAIBLE / NORMAL",
+        f"{proba_stress*100:.1f}% proba",
     )
+    col2.metric(
+        "Rendement estimé",
+        f"{pred_rdt:.2f} t/ha",
+        f"Référence obs. : {row['rendement_tha']:.2f} t/ha",
+    )
+    col3.metric(
+        "Bilan hydrique 10j",
+        f"{bilan_sim:.1f} mm",
+        f"Pluie {pluie_sim:.1f} - ET0 {et0_sim:.1f}",
+    )
+    col4.metric(
+        "NDVI / LST",
+        f"{ndvi_sim:.2f} / {lst_sim:.1f} °C",
+        f"Source modèle : {model_source}",
+    )
+
+    st.divider()
+
+    st.subheader(f"Évolution décadaire — {zone_choisie} ({annee_choisie})")
+    c_left, c_right = st.columns(2)
+    with c_left:
+        st.markdown("**NDVI et NDWI (décades 15 à 32)**")
+        st.line_chart(df_sub.set_index("decade")[["NDVI", "NDWI"]])
+    with c_right:
+        st.markdown("**Pluie 10j (mm) et Bilan hydrique (mm)**")
+        st.line_chart(df_sub.set_index("decade")[["pluie_10d", "bilan_hydrique_10d"]])
+
+    with st.expander("Voir les données décadaires de la sélection"):
+        st.dataframe(
+            df_sub[
+                [
+                    "annee",
+                    "decade",
+                    "pluie_10d",
+                    "et0_10d",
+                    "bilan_hydrique_10d",
+                    "NDVI",
+                    "NDWI",
+                    "LST",
+                    "stress_t1",
+                    "rendement_tha",
+                ]
+            ],
+            use_container_width=True,
+        )
+
+else:
+    annee_future = st.sidebar.selectbox("Année projetée", [2027, 2028, 2029, 2030])
+    scenario_choisi = st.sidebar.selectbox("Scénario climatique", list(SCENARIOS_FUTURS.keys()))
+    decade_focus = st.sidebar.slider("Décade d'inspection (15–32)", 15, 32, 22)
+
+    st.info(
+        f"**Projection conditionnelle ({annee_future}) — {zone_choisie}** : calculée à partir de la "
+        f"moyenne décadaire historique de la commune et du scénario *« {scenario_choisi} »*. "
+        "Il s'agit d'une simulation prospective sous hypothèse climatique, non d'une observation réelle."
+    )
+
+    df_proj = projeter_campagne_future(df, clf, reg, zone_choisie, annee_future, scenario_choisi)
+    row_p = df_proj[df_proj["decade"] == decade_focus].iloc[0]
+
+    col1, col2, col3, col4 = st.columns(4)
+    col1.metric(
+        f"Risque stress t+1 (déc. {decade_focus})",
+        "ÉLEVÉ (Alerte)" if row_p["stress_t1_pred"] == 1 else "FAIBLE / NORMAL",
+        f"{row_p['proba_stress_pct']:.1f}% proba",
+    )
+    col2.metric(
+        "Rendement moyen projeté",
+        f"{df_proj['rendement_tha'].mean():.2f} t/ha",
+        f"Déc. {decade_focus} : {row_p['rendement_tha']:.2f} t/ha",
+    )
+    col3.metric(
+        "Décades en alerte stress",
+        f"{int(df_proj['stress_t1_pred'].sum())} / {len(df_proj)}",
+        f"Bilan déc. {decade_focus} : {row_p['bilan_hydrique_10d']:.1f} mm",
+    )
+    col4.metric(
+        f"NDVI / LST (déc. {decade_focus})",
+        f"{row_p['NDVI']:.2f} / {row_p['LST']:.1f} °C",
+        f"Source modèle : {model_source}",
+    )
+
+    st.divider()
+
+    st.subheader(f"Projection décadaire — {zone_choisie} ({annee_future})")
+    c_left, c_right = st.columns(2)
+    with c_left:
+        st.markdown("**Rendement projeté (t/ha) et Probabilité de stress (%)**")
+        st.line_chart(df_proj.set_index("decade")[["rendement_tha", "proba_stress_pct"]])
+    with c_right:
+        st.markdown("**Pluie projetée (mm) et Bilan hydrique (mm)**")
+        st.line_chart(df_proj.set_index("decade")[["pluie_10d", "bilan_hydrique_10d"]])
+
+    with st.expander("Voir le tableau complet de projection décadaire"):
+        st.dataframe(df_proj, use_container_width=True)
