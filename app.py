@@ -240,6 +240,116 @@ def analyser_variation_historique(
     }
 
 
+def simuler_annee_decade(
+    df_zone: pd.DataFrame,
+    base_etat: dict[int, dict[str, float]],
+    clf,
+    reg,
+    zone_nom: str,
+    annee: int,
+    type_label: str,
+    params: dict[str, float],
+) -> tuple[list[dict], dict[int, dict[str, float]]]:
+    lignes = []
+    prev_ndvi = None
+    prev_pluie = None
+    etat_annee_courante: dict[int, dict[str, float]] = {}
+
+    for d in sorted(base_etat.keys()):
+        base_prev = base_etat[d]
+
+        pluie_sim = max(0.0, base_prev["pluie_10d"] * params["pluie_mult"])
+        et0_sim = max(0.1, base_prev["et0_10d"] * params["et0_mult"])
+        t_air_sim = base_prev["t_air"] + params["t_air_delta"]
+        lst_sim = base_prev["LST"] + params["lst_delta"]
+        ndvi_sim = float(np.clip(base_prev["NDVI"] * params["ndvi_mult"], -1.0, 1.0))
+        ndwi_sim = float(np.clip(base_prev["NDWI"] + params["ndwi_delta"], -1.0, 1.0))
+        bilan_sim = pluie_sim - et0_sim
+
+        ndvi_lag1 = ndvi_sim if prev_ndvi is None else prev_ndvi
+        pluie_lag1 = pluie_sim if prev_pluie is None else prev_pluie
+
+        x_row = pd.DataFrame(
+            [
+                {
+                    "decade": float(d),
+                    "pluie_10d": pluie_sim,
+                    "et0_10d": et0_sim,
+                    "t_air": t_air_sim,
+                    "bilan_hydrique_10d": bilan_sim,
+                    "NDVI": ndvi_sim,
+                    "NDWI": ndwi_sim,
+                    "LST": lst_sim,
+                    "ndvi_lag1": ndvi_lag1,
+                    "pluie_lag1": pluie_lag1,
+                }
+            ]
+        )[FEATURES]
+
+        proba_stress = float(clf.predict_proba(x_row)[0][1])
+        pred_stress = int(clf.predict(x_row)[0])
+        pred_rdt = float(max(0.0, reg.predict(x_row)[0]))
+
+        rdt_n1 = float(base_prev["rendement_tha"])
+        pluie_n1 = float(base_prev["pluie_10d"])
+        var_rdt_n1_pct = (
+            round(((pred_rdt - rdt_n1) / abs(rdt_n1)) * 100.0, 1)
+            if abs(rdt_n1) > 1e-9
+            else np.nan
+        )
+        var_pluie_n1_pct = (
+            round(((pluie_sim - pluie_n1) / abs(pluie_n1)) * 100.0, 1)
+            if abs(pluie_n1) > 1e-9
+            else np.nan
+        )
+
+        hist_rdt_d = df_zone[df_zone["decade"] == d]["rendement_tha"].dropna()
+        moy_hist_rdt = float(hist_rdt_d.mean()) if not hist_rdt_d.empty else np.nan
+        var_vs_hist_pct = (
+            round(((pred_rdt - moy_hist_rdt) / abs(moy_hist_rdt)) * 100.0, 1)
+            if pd.notna(moy_hist_rdt) and abs(moy_hist_rdt) > 1e-9
+            else np.nan
+        )
+
+        lignes.append(
+            {
+                "zone_nom": zone_nom,
+                "annee": int(annee),
+                "decade": int(d),
+                "type_donnee": type_label,
+                "pluie_10d": round(pluie_sim, 2),
+                "et0_10d": round(et0_sim, 2),
+                "t_air": round(t_air_sim, 2),
+                "bilan_hydrique_10d": round(bilan_sim, 2),
+                "NDVI": round(ndvi_sim, 4),
+                "NDWI": round(ndwi_sim, 4),
+                "LST": round(lst_sim, 2),
+                "ndvi_lag1": round(ndvi_lag1, 4),
+                "pluie_lag1": round(pluie_lag1, 2),
+                "stress_t1": pred_stress,
+                "proba_stress_pct": round(proba_stress * 100, 1),
+                "rendement_tha": round(pred_rdt, 2),
+                "rendement_tha_var_prev_pct": var_rdt_n1_pct,
+                "pluie_10d_var_prev_pct": var_pluie_n1_pct,
+                "rendement_tha_var_moy_ant_pct": var_vs_hist_pct,
+            }
+        )
+
+        etat_annee_courante[d] = {
+            "pluie_10d": pluie_sim,
+            "et0_10d": et0_sim,
+            "t_air": t_air_sim,
+            "NDVI": ndvi_sim,
+            "NDWI": ndwi_sim,
+            "LST": lst_sim,
+            "rendement_tha": pred_rdt,
+        }
+        prev_ndvi = ndvi_sim
+        prev_pluie = pluie_sim
+
+    return lignes, etat_annee_courante
+
+
 def construire_serie_combinee_avec_projections(
     df_hist: pd.DataFrame,
     clf,
@@ -247,12 +357,21 @@ def construire_serie_combinee_avec_projections(
     zone_nom: str,
     annee_cible: int,
     scenario_nom: str,
-) -> tuple[pd.DataFrame, pd.DataFrame]:
+    inclure_2026_precedent: bool = True,
+) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+    """
+    Inclut les données jusqu'en 2026 comme année précédente (`N-1`) avant les projections futures (`>= 2027`).
+    Retourne (df_precedent_et_hist, df_proj_futures, df_combine).
+    """
     params = SCENARIOS_FUTURS[scenario_nom]
     df_zone = df_hist[df_hist["zone_nom"] == zone_nom].sort_values(["annee", "decade"]).copy()
 
     hist_clean = df_zone.copy()
-    hist_clean["type_donnee"] = "Historique (Réel)"
+    hist_clean["type_donnee"] = np.where(
+        hist_clean["annee"] == 2026,
+        "Précédent (2026 réel)",
+        "Historique (Réel)",
+    )
     hist_clean["proba_stress_pct"] = np.where(
         hist_clean["stress_t1"].notna(),
         np.where(hist_clean["stress_t1"] == 1, 80.0, 20.0),
@@ -267,14 +386,54 @@ def construire_serie_combinee_avec_projections(
         .sort_values("decade")
     )
 
-    derniere_annee_reelle = int(df_zone["annee"].max()) if not df_zone.empty else 2025
-    debut_projection = max(derniere_annee_reelle + 1, 2027)
+    etat_base: dict[int, dict[str, float]] = {
+        int(r["decade"]): {
+            "pluie_10d": float(r["pluie_10d"]),
+            "et0_10d": float(r["et0_10d"]),
+            "t_air": float(r["t_air"]),
+            "NDVI": float(r["NDVI"]),
+            "NDWI": float(r["NDWI"]),
+            "LST": float(r["LST"]),
+            "rendement_tha": float(r["rendement_tha"]),
+        }
+        for _, r in ref_decade.iterrows()
+    }
 
-    lignes_proj = []
+    lignes_2026_estimees: list[dict] = []
+    a_2026_dans_hist = not hist_clean[hist_clean["annee"] == 2026].empty
 
-    if annee_cible >= debut_projection and not ref_decade.empty:
-        etat_n_moins_1 = {
-            int(r["decade"]): {
+    if inclure_2026_precedent and not a_2026_dans_hist and etat_base:
+        df_2025 = hist_clean[hist_clean["annee"] == 2025]
+        if not df_2025.empty:
+            for _, r in df_2025.iterrows():
+                d = int(r["decade"])
+                if d in etat_base:
+                    etat_base[d] = {
+                        "pluie_10d": float(r["pluie_10d"]),
+                        "et0_10d": float(r["et0_10d"]),
+                        "t_air": float(r["t_air"]),
+                        "NDVI": float(r["NDVI"]),
+                        "NDWI": float(r["NDWI"]),
+                        "LST": float(r["LST"]),
+                        "rendement_tha": float(r["rendement_tha"]),
+                    }
+        lignes_2026_estimees, etat_2026 = simuler_annee_decade(
+            df_zone=df_zone,
+            base_etat=etat_base,
+            clf=clf,
+            reg=reg,
+            zone_nom=zone_nom,
+            annee=2026,
+            type_label="Précédent (2026 estimé)",
+            params=params,
+        )
+        etat_n_moins_1 = etat_2026
+    elif a_2026_dans_hist:
+        df_2026 = hist_clean[hist_clean["annee"] == 2026]
+        etat_n_moins_1 = dict(etat_base)
+        for _, r in df_2026.iterrows():
+            d = int(r["decade"])
+            etat_n_moins_1[d] = {
                 "pluie_10d": float(r["pluie_10d"]),
                 "et0_10d": float(r["et0_10d"]),
                 "t_air": float(r["t_air"]),
@@ -283,115 +442,41 @@ def construire_serie_combinee_avec_projections(
                 "LST": float(r["LST"]),
                 "rendement_tha": float(r["rendement_tha"]),
             }
-            for _, r in ref_decade.iterrows()
-        }
+    else:
+        etat_n_moins_1 = dict(etat_base)
 
+    df_2026_df = pd.DataFrame(lignes_2026_estimees)
+    df_precedent_et_hist = (
+        pd.concat([hist_clean, df_2026_df], ignore_index=True)
+        .sort_values(["annee", "decade"])
+        .reset_index(drop=True)
+    )
+
+    lignes_proj: list[dict] = []
+    debut_projection = 2027
+
+    if annee_cible >= debut_projection and etat_n_moins_1:
         for an in range(debut_projection, int(annee_cible) + 1):
-            prev_ndvi = None
-            prev_pluie = None
-            etat_annee_courante = {}
-
-            for d in sorted(etat_n_moins_1.keys()):
-                base_prev = etat_n_moins_1[d]
-
-                pluie_sim = max(0.0, base_prev["pluie_10d"] * params["pluie_mult"])
-                et0_sim = max(0.1, base_prev["et0_10d"] * params["et0_mult"])
-                t_air_sim = base_prev["t_air"] + params["t_air_delta"]
-                lst_sim = base_prev["LST"] + params["lst_delta"]
-                ndvi_sim = float(np.clip(base_prev["NDVI"] * params["ndvi_mult"], -1.0, 1.0))
-                ndwi_sim = float(np.clip(base_prev["NDWI"] + params["ndwi_delta"], -1.0, 1.0))
-                bilan_sim = pluie_sim - et0_sim
-
-                ndvi_lag1 = ndvi_sim if prev_ndvi is None else prev_ndvi
-                pluie_lag1 = pluie_sim if prev_pluie is None else prev_pluie
-
-                x_row = pd.DataFrame(
-                    [
-                        {
-                            "decade": float(d),
-                            "pluie_10d": pluie_sim,
-                            "et0_10d": et0_sim,
-                            "t_air": t_air_sim,
-                            "bilan_hydrique_10d": bilan_sim,
-                            "NDVI": ndvi_sim,
-                            "NDWI": ndwi_sim,
-                            "LST": lst_sim,
-                            "ndvi_lag1": ndvi_lag1,
-                            "pluie_lag1": pluie_lag1,
-                        }
-                    ]
-                )[FEATURES]
-
-                proba_stress = float(clf.predict_proba(x_row)[0][1])
-                pred_stress = int(clf.predict(x_row)[0])
-                pred_rdt = float(max(0.0, reg.predict(x_row)[0]))
-
-                rdt_n1 = float(base_prev["rendement_tha"])
-                pluie_n1 = float(base_prev["pluie_10d"])
-                var_rdt_n1_pct = (
-                    round(((pred_rdt - rdt_n1) / abs(rdt_n1)) * 100.0, 1)
-                    if abs(rdt_n1) > 1e-9
-                    else np.nan
-                )
-                var_pluie_n1_pct = (
-                    round(((pluie_sim - pluie_n1) / abs(pluie_n1)) * 100.0, 1)
-                    if abs(pluie_n1) > 1e-9
-                    else np.nan
-                )
-
-                hist_rdt_d = df_zone[df_zone["decade"] == d]["rendement_tha"].dropna()
-                moy_hist_rdt = float(hist_rdt_d.mean()) if not hist_rdt_d.empty else np.nan
-                var_vs_hist_pct = (
-                    round(((pred_rdt - moy_hist_rdt) / abs(moy_hist_rdt)) * 100.0, 1)
-                    if pd.notna(moy_hist_rdt) and abs(moy_hist_rdt) > 1e-9
-                    else np.nan
-                )
-
-                lignes_proj.append(
-                    {
-                        "zone_nom": zone_nom,
-                        "annee": int(an),
-                        "decade": int(d),
-                        "type_donnee": f"Projection estimée ({an})",
-                        "pluie_10d": round(pluie_sim, 2),
-                        "et0_10d": round(et0_sim, 2),
-                        "t_air": round(t_air_sim, 2),
-                        "bilan_hydrique_10d": round(bilan_sim, 2),
-                        "NDVI": round(ndvi_sim, 4),
-                        "NDWI": round(ndwi_sim, 4),
-                        "LST": round(lst_sim, 2),
-                        "ndvi_lag1": round(ndvi_lag1, 4),
-                        "pluie_lag1": round(pluie_lag1, 2),
-                        "stress_t1": pred_stress,
-                        "proba_stress_pct": round(proba_stress * 100, 1),
-                        "rendement_tha": round(pred_rdt, 2),
-                        "rendement_tha_var_prev_pct": var_rdt_n1_pct,
-                        "pluie_10d_var_prev_pct": var_pluie_n1_pct,
-                        "rendement_tha_var_moy_ant_pct": var_vs_hist_pct,
-                    }
-                )
-
-                etat_annee_courante[d] = {
-                    "pluie_10d": pluie_sim,
-                    "et0_10d": et0_sim,
-                    "t_air": t_air_sim,
-                    "NDVI": ndvi_sim,
-                    "NDWI": ndwi_sim,
-                    "LST": lst_sim,
-                    "rendement_tha": pred_rdt,
-                }
-                prev_ndvi = ndvi_sim
-                prev_pluie = pluie_sim
-
+            lignes_an, etat_annee_courante = simuler_annee_decade(
+                df_zone=df_precedent_et_hist,
+                base_etat=etat_n_moins_1,
+                clf=clf,
+                reg=reg,
+                zone_nom=zone_nom,
+                annee=an,
+                type_label=f"Projection estimée ({an})",
+                params=params,
+            )
+            lignes_proj.extend(lignes_an)
             etat_n_moins_1 = etat_annee_courante
 
     df_proj = pd.DataFrame(lignes_proj)
     df_combine = (
-        pd.concat([hist_clean, df_proj], ignore_index=True)
+        pd.concat([df_precedent_et_hist, df_proj], ignore_index=True)
         .sort_values(["annee", "decade"])
         .reset_index(drop=True)
     )
-    return df_proj, df_combine
+    return df_precedent_et_hist, df_proj, df_combine
 
 
 st.title("🌾 Système d'Aide à la Décision Agricole (DIT Agri DSS)")
@@ -424,6 +509,12 @@ if not zones_dispo:
 default_zone_idx = zones_dispo.index("Kousseri") if "Kousseri" in zones_dispo else 0
 zone_choisie = st.sidebar.selectbox("Commune / Zone", zones_dispo, index=default_zone_idx)
 
+inclure_2026 = st.sidebar.checkbox(
+    "Inclure 2026 comme précédent (N-1)",
+    value=True,
+    help="Utilise 2026 (réel si présent dans le CSV, sinon estimé selon le scénario) comme année précédente avant les projections.",
+)
+
 annee_future = int(st.sidebar.selectbox("Année projetée", [2027, 2028, 2029, 2030]))
 scenario_choisi = st.sidebar.selectbox("Scénario climatique", list(SCENARIOS_FUTURS.keys()))
 decade_focus = int(
@@ -441,11 +532,21 @@ decade_focus = int(
 )
 st.sidebar.caption(f"ℹ️ {formater_aide_decade(decade_focus)}")
 
-df_reel_zone = df[df["zone_nom"] == zone_choisie].sort_values(["annee", "decade"])
-with st.expander(f"Données antérieures réelles — {zone_choisie} : déroulante", expanded=False):
+df_precedent_et_hist, df_proj, df_combine = construire_serie_combinee_avec_projections(
+    df_hist=df,
+    clf=clf,
+    reg=reg,
+    zone_nom=zone_choisie,
+    annee_cible=annee_future,
+    scenario_nom=scenario_choisi,
+    inclure_2026_precedent=inclure_2026,
+)
+
+df_reel_zone = df_precedent_et_hist[df_precedent_et_hist["zone_nom"] == zone_choisie].sort_values(["annee", "decade"])
+with st.expander(f"Données antérieures & précédent (jusqu'à 2026) — {zone_choisie} : déroulante", expanded=False):
     if not df_reel_zone.empty:
         df_hist_annuel = (
-            df_reel_zone.groupby("annee", as_index=False)
+            df_reel_zone.groupby(["annee", "type_donnee"], as_index=False)
             .agg(
                 rendement_moy_tha=("rendement_tha", "mean"),
                 pluie_cumulee_mm=("pluie_10d", "sum"),
@@ -461,10 +562,10 @@ with st.expander(f"Données antérieures réelles — {zone_choisie} : déroulan
         df_hist_annuel["ndvi_moy"] = df_hist_annuel["ndvi_moy"].round(3)
         df_hist_annuel["lst_moy"] = df_hist_annuel["lst_moy"].round(1)
 
-        st.markdown("**Synthèse annuelle des données antérieures réelles**")
+        st.markdown("**Synthèse annuelle (Historique + 2026 précédent)**")
         st.dataframe(df_hist_annuel, width="stretch")
 
-        st.markdown("**Détail décadaire des données antérieures réelles**")
+        st.markdown("**Détail décadaire (Historique + 2026 précédent)**")
         st.dataframe(df_reel_zone, width="stretch")
     else:
         st.warning(f"Aucune donnée antérieure disponible pour {zone_choisie}.")
@@ -474,17 +575,8 @@ st.divider()
 st.subheader(f"📊 Tableau de bord — Projections jusqu'en {annee_future} & Série unifiée ({zone_choisie})")
 st.info(
     f"**Projection chaînée jusqu'en {annee_future} — {zone_choisie}** : "
-    f"chaque année future est estimée en chaîne à partir de l'année précédente (N-1 estimée en attendant les données réelles) "
-    f"sous le scénario *« {scenario_choisi} »*, puis réunie avec les données antérieures."
-)
-
-df_proj, df_combine = construire_serie_combinee_avec_projections(
-    df_hist=df,
-    clf=clf,
-    reg=reg,
-    zone_nom=zone_choisie,
-    annee_cible=annee_future,
-    scenario_nom=scenario_choisi,
+    f"2026 est prise comme référence précédente (`N-1`), puis chaque année future est estimée en chaîne "
+    f"sous le scénario *« {scenario_choisi} »* et réunie avec la série antérieure."
 )
 
 df_annee_cible = (
@@ -499,7 +591,7 @@ if not df_annee_cible.empty:
     decade_affichee = int(row_p["decade"])
 
     var_n1_txt = (
-        f"vs N-1 estimée : {row_p['rendement_tha_var_prev_pct']:+.1f}%"
+        f"vs N-1 : {row_p['rendement_tha_var_prev_pct']:+.1f}%"
         if pd.notna(row_p.get("rendement_tha_var_prev_pct"))
         else f"Déc. {decade_affichee} : {row_p['rendement_tha']:.2f} t/ha"
     )
@@ -527,7 +619,7 @@ if not df_annee_cible.empty:
     )
 
     diag_proj = analyser_variation_historique(
-        df=df,
+        df=df_precedent_et_hist,
         zone_nom=zone_choisie,
         decade=decade_affichee,
         valeur_courante=float(row_p["rendement_tha"]),
@@ -536,13 +628,13 @@ if not df_annee_cible.empty:
         seuil_variation_pct=15.0,
     )
     if diag_proj["disponible"]:
-        st.caption(f"📈 **Comparaison aux données antérieures (décade {decade_affichee}, t/ha)** — {diag_proj['message']}")
+        st.caption(f"📈 **Comparaison aux années précédentes (décade {decade_affichee}, t/ha)** — {diag_proj['message']}")
 else:
     st.warning("Aucune projection générée pour les paramètres sélectionnés.")
 
 st.divider()
 
-st.subheader(f"Série unifiée (Données antérieures + Projections {annee_future}) — {zone_choisie}")
+st.subheader(f"Série unifiée (Historique + 2026 précédent + Projections {annee_future}) — {zone_choisie}")
 if not df_combine.empty:
     df_annuel_combine = (
         df_combine.groupby(["annee", "type_donnee"], as_index=False)
@@ -560,16 +652,16 @@ if not df_combine.empty:
 
     c_left, c_right = st.columns(2)
     with c_left:
-        st.markdown("**Rendement moyen annuel (t/ha) — Antérieur & Projeté**")
+        st.markdown("**Rendement moyen annuel (t/ha) — Antérieur, 2026 & Projeté**")
         st.line_chart(df_annuel_combine.set_index("annee")[["rendement_moy_tha"]])
     with c_right:
-        st.markdown("**Pluie cumulée annuelle (mm) — Antérieur & Projeté**")
+        st.markdown("**Pluie cumulée annuelle (mm) — Antérieur, 2026 & Projeté**")
         st.line_chart(df_annuel_combine.set_index("annee")[["pluie_cumulee_mm"]])
 
-    st.markdown("**Synthèse annuelle combinée (Données antérieures + Projections)**")
+    st.markdown("**Synthèse annuelle combinée (Historique + 2026 précédent + Projections)**")
     st.dataframe(df_annuel_combine, width="stretch")
 
-    with st.expander("Voir le détail décadaire complet (Données antérieures + Projections)"):
+    with st.expander("Voir le détail décadaire complet (Historique + 2026 précédent + Projections)"):
         st.dataframe(df_combine, width="stretch")
 else:
     st.warning("Aucune donnée combinée à afficher.")
