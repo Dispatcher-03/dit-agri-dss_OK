@@ -146,4 +146,4 @@ def enrichir_variations_historiques(df: pd.DataFrame) -> pd.DataFrame:
             var_moy_ant_pct.extend(pct_moy.tolist())
 
         df[f"{col}_var_prev_pct"] = np.round(var_prev_pct, 1)
-        df[f"{col}_var_moy_
+        df[f"{col}_var_moy_ant
