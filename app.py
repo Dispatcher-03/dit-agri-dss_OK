@@ -10,6 +10,12 @@ st.set_page_config(
     layout="wide",
 )
 
+st.title("🌾 Système d'Aide à la Décision Agricole (DIT Agri DSS)")
+st.caption(
+    "Anticipation du stress hydrique/thermique à t+1 et estimation du rendement (t/ha) — "
+    "Extrême-Nord Cameroun (décades 15 à 32)"
+)
+
 
 def afficher_dataframe_compatible(df_obj):
     try:
@@ -273,77 +279,4 @@ def analyser_variation_historique(
     if ecart_pct <= -seuil_variation_pct:
         tendance = f"en retrait notable ({ecart_pct:+.1f}% vs moyenne des années précédentes : {moy:.2f})"
     elif ecart_pct >= seuil_variation_pct:
-        tendance = f"en hausse notable ({ecart_pct:+.1f}% vs moyenne des années précédentes : {moy:.2f})"
-    else:
-        tendance = f"proche de la normale des années précédentes ({ecart_pct:+.1f}% vs moyenne : {moy:.2f})"
-
-    message = (
-        f"Sur {len(hist)} année(s) antérieure(s) (décade {decade} à {zone_nom}), "
-        f"la valeur est {tendance}. Intervalle typique (P25–P75) : [{p25:.2f} ; {p75:.2f}] "
-        f"(plage : {val_min:.2f} à {val_max:.2f}). "
-        f"Fréquence historique d'un écart ≥ ±{seuil_variation_pct:.0f}% : {prob_variation_forte:.0f}% "
-        f"(rang inférieur ou égal : {prob_inferieur_ou_egal:.0f}%)."
-    )
-
-    return {
-        "disponible": True,
-        "moyenne": moy,
-        "p25": p25,
-        "p75": p75,
-        "min": val_min,
-        "max": val_max,
-        "prob_variation_forte": prob_variation_forte,
-        "prob_inferieur_ou_egal": prob_inferieur_ou_egal,
-        "message": message,
-    }
-
-
-def simuler_annee_decade(
-    df_zone: pd.DataFrame,
-    base_etat: dict[int, dict[str, float]],
-    clf,
-    reg,
-    zone_nom: str,
-    annee: int,
-    type_label: str,
-    params: dict[str, float],
-) -> tuple[list[dict], dict[int, dict[str, float]]]:
-    lignes = []
-    prev_ndvi = None
-    prev_pluie = None
-    etat_annee_courante: dict[int, dict[str, float]] = {}
-
-    for d in sorted(base_etat.keys()):
-        base_prev = base_etat[d]
-
-        pluie_sim = max(0.0, base_prev["pluie_10d"] * params["pluie_mult"])
-        et0_sim = max(0.1, base_prev["et0_10d"] * params["et0_mult"])
-        t_air_sim = base_prev["t_air"] + params["t_air_delta"]
-        lst_sim = base_prev["LST"] + params["lst_delta"]
-        ndvi_sim = float(np.clip(base_prev["NDVI"] * params["ndvi_mult"], -1.0, 1.0))
-        ndwi_sim = float(np.clip(base_prev["NDWI"] + params["ndwi_delta"], -1.0, 1.0))
-        bilan_sim = pluie_sim - et0_sim
-
-        ndvi_lag1 = ndvi_sim if prev_ndvi is None else prev_ndvi
-        pluie_lag1 = pluie_sim if prev_pluie is None else prev_pluie
-
-        x_row = pd.DataFrame(
-            [
-                {
-                    "decade": float(d),
-                    "pluie_10d": pluie_sim,
-                    "et0_10d": et0_sim,
-                    "t_air": t_air_sim,
-                    "bilan_hydrique_10d": bilan_sim,
-                    "NDVI": ndvi_sim,
-                    "NDWI": ndwi_sim,
-                    "LST": lst_sim,
-                    "ndvi_lag1": ndvi_lag1,
-                    "pluie_lag1": pluie_lag1,
-                }
-            ]
-        )[FEATURES]
-
-        probs_row = clf.predict_proba(x_row)[0]
-        if hasattr(clf, "classes_") and 1 in list(clf.classes_):
-            idx_1 = list(clf.classes_).index(1)
+        tendance = f"en hausse notable ({ecart_pct:+.1f}% vs moyenne des années
