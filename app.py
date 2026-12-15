@@ -134,4 +134,84 @@ def enrichir_variations_historiques(df: pd.DataFrame) -> pd.DataFrame:
                 np.nan,
             )
             pct_moy = np.where(
-                moy_prev_s.notna
+                moy_prev_s.notna() & (moy_prev_s.abs() > 1e-9),
+                ((s - moy_prev_s) / moy_prev_s.abs()) * 100.0,
+                np.nan,
+            )
+
+            var_prev_pct.extend(pct_prev.tolist())
+            var_moy_ant_pct.extend(pct_moy.tolist())
+
+        df[f"{col}_var_prev_pct"] = np.round(var_prev_pct, 1)
+        df[f"{col}_var_moy_ant_pct"] = np.round(var_moy_ant_pct, 1)
+
+    return df.sort_values(["zone_nom", "annee", "decade"]).reset_index(drop=True)
+
+
+@st.cache_data
+def load_dataset():
+    for path in ["data/demo_agro_sat.csv", "demo_agro_sat.csv"]:
+        if os.path.exists(path):
+            df = pd.read_csv(path)
+            if "zone_nom" not in df.columns and "zone_id" in df.columns:
+                df["zone_nom"] = df["zone_id"].map(ZONES_LABELS).fillna(df["zone_id"])
+            return enrichir_variations_historiques(df)
+    return None
+
+
+@st.cache_resource
+def load_models(df):
+    annees_tri = sorted(df["annee"].dropna().unique().tolist())
+    if len(annees_tri) >= 2 and annees_tri[-1] >= 2025:
+        annee_cutoff = annees_tri[-1]
+    else:
+        annee_cutoff = 2025
+
+    train_df = df[df["annee"] < annee_cutoff].dropna(subset=FEATURES + ["stress_t1", "rendement_tha"])
+    if train_df.empty:
+        train_df = df.dropna(subset=FEATURES + ["stress_t1", "rendement_tha"])
+
+    clf = RandomForestClassifier(n_estimators=150, random_state=42, class_weight="balanced")
+    clf.fit(train_df[FEATURES], train_df["stress_t1"])
+
+    reg = RandomForestRegressor(n_estimators=150, random_state=42)
+    reg.fit(train_df[FEATURES], train_df["rendement_tha"])
+
+    min_an = int(train_df["annee"].min())
+    max_an = int(train_df["annee"].max())
+    return clf, reg, f"RandomForest (entraîné sur {min_an}–{max_an})"
+
+
+def analyser_variation_historique(
+    df: pd.DataFrame,
+    zone_nom: str,
+    decade: int,
+    valeur_courante: float,
+    colonne: str = "rendement_tha",
+    annee_max_excluse: int | None = None,
+    seuil_variation_pct: float = 15.0,
+) -> dict:
+    """
+    Calcule un intervalle historique et une probabilité empirique de variation
+    à partir de toutes les années précédentes disponibles pour une commune et une décade données.
+    """
+    masque = (df["zone_nom"] == zone_nom) & (df["decade"] == decade)
+    if annee_max_excluse is not None and "annee" in df.columns:
+        masque = masque & (df["annee"] < annee_max_excluse)
+
+    hist = df.loc[masque, colonne].dropna()
+    if hist.empty:
+        return {
+            "disponible": False,
+            "message": "Historique antérieur insuffisant pour estimer la variation.",
+        }
+
+    moy = float(hist.mean())
+    p25, p75 = [float(x) for x in np.percentile(hist, [25, 75])]
+    val_min, val_max = float(hist.min()), float(hist.max())
+
+    ecart_abs = valeur_courante - moy
+    ecart_pct = (ecart_abs / abs(moy) * 100.0) if abs(moy) > 1e-9 else 0.0
+
+    if abs(moy) > 1e-9:
+        variations_pct = (hist - moy).abs() / abs(moy) *
