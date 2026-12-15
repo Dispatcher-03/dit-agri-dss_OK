@@ -167,15 +167,4 @@ def load_models(df):
     else:
         annee_cutoff = 2025
 
-    train_df = df[df["annee"] < annee_cutoff].dropna(subset=FEATURES + ["stress_t1", "rendement_tha"])
-    if train_df.empty:
-        train_df = df.dropna(subset=FEATURES + ["stress_t1", "rendement_tha"])
-
-    clf = RandomForestClassifier(n_estimators=150, random_state=42, class_weight="balanced")
-    clf.fit(train_df[FEATURES], train_df["stress_t1"])
-
-    reg = RandomForestRegressor(n_estimators=150, random_state=42)
-    reg.fit(train_df[FEATURES], train_df["rendement_tha"])
-
-    min_an = int(train_df["annee"].min())
-    max_an = int(
+    train_df = df[df["annee"]
