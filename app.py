@@ -126,10 +126,7 @@ def enrichir_variations_historiques(df: pd.DataFrame) -> pd.DataFrame:
         for _, grp in df.groupby(["zone_nom", "decade"], sort=False):
             s = pd.to_numeric(grp[col], errors="coerce").astype(float)
             prev_s = s.shift(1)
-
-            cum_sum_prev = s.cumsum().shift(1)
-            cum_cnt_prev = pd.Series(np.arange(len(s)), index=s.index, dtype=float)
-            moy_prev_s = cum_sum_prev / cum_cnt_prev.replace(0, np.nan)
+            moy_prev_s = s.shift(1).expanding().mean()
 
             pct_prev = np.where(
                 prev_s.notna() & (prev_s.abs() > 1e-9),
@@ -167,6 +164,78 @@ def load_dataset():
                 if "zone_nom" not in df.columns and "zone_id" in df.columns:
                     df["zone_nom"] = df["zone_id"].map(ZONES_LABELS).fillna(df["zone_id"])
                 return enrichir_variations_historiques(df)
-            except Exception as e:
-                st.warning(f"Lecture impossible de {path} : {e}")
+            except Exception:
+                continue
     return None
+
+
+@st.cache_resource
+def load_models(df):
+    annees_tri = sorted(df["annee"].dropna().unique().tolist())
+    if len(annees_tri) >= 2 and annees_tri[-1] >= 2025:
+        annee_cutoff = annees_tri[-1]
+    else:
+        annee_cutoff = 2025
+
+    train_df = df[df["annee"] < annee_cutoff].dropna(subset=FEATURES + ["stress_t1", "rendement_tha"])
+    if train_df.empty:
+        train_df = df.dropna(subset=FEATURES + ["stress_t1", "rendement_tha"])
+
+    clf = RandomForestClassifier(n_estimators=150, random_state=42, class_weight="balanced")
+    clf.fit(train_df[FEATURES], train_df["stress_t1"])
+
+    reg = RandomForestRegressor(n_estimators=150, random_state=42)
+    reg.fit(train_df[FEATURES], train_df["rendement_tha"])
+
+    min_an = int(train_df["annee"].min())
+    max_an = int(train_df["annee"].max())
+    return clf, reg, f"RandomForest (entraîné sur {min_an}–{max_an})"
+
+
+def analyser_variation_historique(
+    df: pd.DataFrame,
+    zone_nom: str,
+    decade: int,
+    valeur_courante: float,
+    colonne: str = "rendement_tha",
+    annee_max_excluse: int | None = None,
+    seuil_variation_pct: float = 15.0,
+) -> dict:
+    masque = (df["zone_nom"] == zone_nom) & (df["decade"] == decade)
+    if annee_max_excluse is not None and "annee" in df.columns:
+        masque = masque & (df["annee"] < annee_max_excluse)
+
+    hist = df.loc[masque, colonne].dropna()
+    if hist.empty:
+        return {
+            "disponible": False,
+            "message": "Historique antérieur insuffisant pour estimer la variation.",
+        }
+
+    moy = float(hist.mean())
+    p25, p75 = [float(x) for x in np.percentile(hist, [25, 75])]
+    val_min, val_max = float(hist.min()), float(hist.max())
+
+    ecart_abs = valeur_courante - moy
+    ecart_pct = (ecart_abs / abs(moy) * 100.0) if abs(moy) > 1e-9 else 0.0
+
+    if abs(moy) > 1e-9:
+        variations_pct = (hist - moy).abs() / abs(moy) * 100.0
+        prob_variation_forte = float((variations_pct >= seuil_variation_pct).mean() * 100.0)
+    else:
+        prob_variation_forte = 0.0
+
+    prob_inferieur_ou_egal = float((hist <= valeur_courante).mean() * 100.0)
+
+    if ecart_pct <= -seuil_variation_pct:
+        tendance = f"en retrait notable ({ecart_pct:+.1f}% vs moyenne des années précédentes : {moy:.2f})"
+    elif ecart_pct >= seuil_variation_pct:
+        tendance = f"en hausse notable ({ecart_pct:+.1f}% vs moyenne des années précédentes : {moy:.2f})"
+    else:
+        tendance = f"proche de la normale des années précédentes ({ecart_pct:+.1f}% vs moyenne : {moy:.2f})"
+
+    message = (
+        f"Sur {len(hist)} année(s) antérieure(s) (décade {decade} à {zone_nom}), "
+        f"la valeur est {tendance}. Intervalle typique (P25–P75) : [{p25:.2f} ; {p75:.2f}] "
+        f"(plage : {val_min:.2f} à {val_max:.2f}). "
+        f"Fréquence historique d'un é
