@@ -90,6 +90,73 @@ def load_models(df):
     return clf, reg, "RandomForest (entraîné sur 2020–2024)"
 
 
+def analyser_variation_historique(
+    df: pd.DataFrame,
+    zone_nom: str,
+    decade: int,
+    valeur_courante: float,
+    colonne: str = "rendement_tha",
+    annee_max_excluse: int | None = None,
+    seuil_variation_pct: float = 15.0,
+) -> dict:
+    """
+    Calcule un intervalle historique et une probabilité empirique de variation
+    à partir des années précédentes pour une commune et une décade données.
+    """
+    masque = (df["zone_nom"] == zone_nom) & (df["decade"] == decade)
+    if annee_max_excluse is not None and "annee" in df.columns:
+        masque = masque & (df["annee"] < annee_max_excluse)
+
+    hist = df.loc[masque, colonne].dropna()
+    if hist.empty:
+        return {
+            "disponible": False,
+            "message": "Historique antérieur insuffisant pour estimer la variation.",
+        }
+
+    moy = float(hist.mean())
+    p25, p75 = [float(x) for x in np.percentile(hist, [25, 75])]
+    val_min, val_max = float(hist.min()), float(hist.max())
+
+    ecart_abs = valeur_courante - moy
+    ecart_pct = (ecart_abs / moy * 100.0) if moy != 0 else 0.0
+
+    if moy != 0:
+        variations_pct = (hist - moy).abs() / abs(moy) * 100.0
+        prob_variation_forte = float((variations_pct >= seuil_variation_pct).mean() * 100.0)
+    else:
+        prob_variation_forte = 0.0
+
+    prob_inferieur_ou_egal = float((hist <= valeur_courante).mean() * 100.0)
+
+    if ecart_pct <= -seuil_variation_pct:
+        tendance = f"en retrait notable ({ecart_pct:+.1f}% vs moyenne historique de {moy:.2f})"
+    elif ecart_pct >= seuil_variation_pct:
+        tendance = f"en hausse notable ({ecart_pct:+.1f}% vs moyenne historique de {moy:.2f})"
+    else:
+        tendance = f"proche de la normale historique ({ecart_pct:+.1f}% vs moyenne de {moy:.2f})"
+
+    message = (
+        f"Sur {len(hist)} campagne(s) antérieure(s) (décade {decade} à {zone_nom}), "
+        f"la valeur est {tendance}. Intervalle typique (P25–P75) : [{p25:.2f} ; {p75:.2f}] "
+        f"(plage : {val_min:.2f} à {val_max:.2f}). "
+        f"Fréquence historique d'un écart ≥ ±{seuil_variation_pct:.0f}% : {prob_variation_forte:.0f}% "
+        f"(rang inférieur ou égal : {prob_inferieur_ou_egal:.0f}%)."
+    )
+
+    return {
+        "disponible": True,
+        "moyenne": moy,
+        "p25": p25,
+        "p75": p75,
+        "min": val_min,
+        "max": val_max,
+        "prob_variation_forte": prob_variation_forte,
+        "prob_inferieur_ou_egal": prob_inferieur_ou_egal,
+        "message": message,
+    }
+
+
 def projeter_campagne_future(df, clf, reg, zone_nom, annee_cible, scenario_nom):
     params = SCENARIOS_FUTURS[scenario_nom]
     df_zone = df[df["zone_nom"] == zone_nom]
@@ -182,6 +249,7 @@ if df is None:
 
 clf, reg, model_source = load_models(df)
 
+# Barre latérale de filtrage, simulation et projection
 st.sidebar.header("Paramètres d'analyse")
 mode_analyse = st.sidebar.radio(
     "Mode d'analyse",
@@ -229,6 +297,7 @@ if mode_analyse == "Historique & Simulation (2020–2025)":
     pred_stress = int(clf.predict(x_input)[0])
     pred_rdt = float(reg.predict(x_input)[0])
 
+    # Cartes indicateurs
     col1, col2, col3, col4 = st.columns(4)
     col1.metric(
         "Risque de stress (t+1)",
@@ -251,8 +320,21 @@ if mode_analyse == "Historique & Simulation (2020–2025)":
         f"Source modèle : {model_source}",
     )
 
+    diag_rdt = analyser_variation_historique(
+        df=df,
+        zone_nom=zone_choisie,
+        decade=int(decade_choisie),
+        valeur_courante=pred_rdt,
+        colonne="rendement_tha",
+        annee_max_excluse=int(annee_choisie),
+        seuil_variation_pct=15.0,
+    )
+    if diag_rdt["disponible"]:
+        st.caption(f"📊 **Rendement (t/ha)** — {diag_rdt['message']}")
+
     st.divider()
 
+    # Graphiques de suivi décadaire
     st.subheader(f"Évolution décadaire — {zone_choisie} ({annee_choisie})")
     c_left, c_right = st.columns(2)
     with c_left:
@@ -282,51 +364,4 @@ if mode_analyse == "Historique & Simulation (2020–2025)":
         )
 
 else:
-    annee_future = st.sidebar.selectbox("Année projetée", [2027, 2028, 2029, 2030])
-    scenario_choisi = st.sidebar.selectbox("Scénario climatique", list(SCENARIOS_FUTURS.keys()))
-    decade_focus = st.sidebar.slider("Décade d'inspection (15–32)", 15, 32, 22)
-
-    st.info(
-        f"**Projection conditionnelle ({annee_future}) — {zone_choisie}** : calculée à partir de la "
-        f"moyenne décadaire historique de la commune et du scénario *« {scenario_choisi} »*. "
-        "Il s'agit d'une simulation prospective sous hypothèse climatique, non d'une observation réelle."
-    )
-
-    df_proj = projeter_campagne_future(df, clf, reg, zone_choisie, annee_future, scenario_choisi)
-    row_p = df_proj[df_proj["decade"] == decade_focus].iloc[0]
-
-    col1, col2, col3, col4 = st.columns(4)
-    col1.metric(
-        f"Risque stress t+1 (déc. {decade_focus})",
-        "ÉLEVÉ (Alerte)" if row_p["stress_t1_pred"] == 1 else "FAIBLE / NORMAL",
-        f"{row_p['proba_stress_pct']:.1f}% proba",
-    )
-    col2.metric(
-        "Rendement moyen projeté",
-        f"{df_proj['rendement_tha'].mean():.2f} t/ha",
-        f"Déc. {decade_focus} : {row_p['rendement_tha']:.2f} t/ha",
-    )
-    col3.metric(
-        "Décades en alerte stress",
-        f"{int(df_proj['stress_t1_pred'].sum())} / {len(df_proj)}",
-        f"Bilan déc. {decade_focus} : {row_p['bilan_hydrique_10d']:.1f} mm",
-    )
-    col4.metric(
-        f"NDVI / LST (déc. {decade_focus})",
-        f"{row_p['NDVI']:.2f} / {row_p['LST']:.1f} °C",
-        f"Source modèle : {model_source}",
-    )
-
-    st.divider()
-
-    st.subheader(f"Projection décadaire — {zone_choisie} ({annee_future})")
-    c_left, c_right = st.columns(2)
-    with c_left:
-        st.markdown("**Rendement projeté (t/ha) et Probabilité de stress (%)**")
-        st.line_chart(df_proj.set_index("decade")[["rendement_tha", "proba_stress_pct"]])
-    with c_right:
-        st.markdown("**Pluie projetée (mm) et Bilan hydrique (mm)**")
-        st.line_chart(df_proj.set_index("decade")[["pluie_10d", "bilan_hydrique_10d"]])
-
-    with st.expander("Voir le tableau complet de projection décadaire"):
-        st.dataframe(df_proj, use_container_width=True)
+    annee_future = st.sidebar.selectbox("Année projetée", [2027, 2028, 2
