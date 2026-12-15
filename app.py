@@ -174,23 +174,34 @@ def generer_dataset_secours() -> pd.DataFrame:
                 ndwi = float(np.clip(-0.15 + 0.35 * pic + rng.normal(0, 0.05), -0.5, 0.6))
                 bilan = pluie - et0
                 stress = 1 if (bilan < -15.0 or lst > 39.5) else 0
-                rdt = max(0.2, float(1.1 + 1.4 * pic + 0.004 * bilan - 0.03 * max(0.0, lst - 36.0) + rng.normal(0, 0.15)))
-                rows.append({
-                    "zone_nom": z,
-                    "annee": an,
-                    "decade": d,
-                    "pluie_10d": round(pluie, 2),
-                    "et0_10d": round(et0, 2),
-                    "t_air": round(t_air, 2),
-                    "bilan_hydrique_10d": round(bilan, 2),
-                    "NDVI": round(ndvi, 4),
-                    "NDWI": round(ndwi, 4),
-                    "LST": round(lst, 2),
-                    "ndvi_lag1": round(prev_ndvi, 4),
-                    "pluie_lag1": round(prev_pluie, 2),
-                    "stress_t1": stress,
-                    "rendement_tha": round(rdt, 2),
-                })
+                rdt = max(
+                    0.2,
+                    float(
+                        1.1
+                        + 1.4 * pic
+                        + 0.004 * bilan
+                        - 0.03 * max(0.0, lst - 36.0)
+                        + rng.normal(0, 0.15)
+                    ),
+                )
+                rows.append(
+                    {
+                        "zone_nom": z,
+                        "annee": an,
+                        "decade": d,
+                        "pluie_10d": round(pluie, 2),
+                        "et0_10d": round(et0, 2),
+                        "t_air": round(t_air, 2),
+                        "bilan_hydrique_10d": round(bilan, 2),
+                        "NDVI": round(ndvi, 4),
+                        "NDWI": round(ndwi, 4),
+                        "LST": round(lst, 2),
+                        "ndvi_lag1": round(prev_ndvi, 4),
+                        "pluie_lag1": round(prev_pluie, 2),
+                        "stress_t1": stress,
+                        "rendement_tha": round(rdt, 2),
+                    }
+                )
                 prev_ndvi = ndvi
                 prev_pluie = pluie
     return enrichir_variations_historiques(pd.DataFrame(rows))
@@ -251,84 +262,4 @@ def analyser_variation_historique(
     seuil_variation_pct: float = 15.0,
 ) -> dict:
     masque = (df["zone_nom"] == zone_nom) & (df["decade"] == decade)
-    if annee_max_excluse is not None and "annee" in df.columns:
-        masque = masque & (df["annee"] < annee_max_excluse)
-
-    hist = df.loc[masque, colonne].dropna()
-    if hist.empty:
-        return {
-            "disponible": False,
-            "message": "Historique antérieur insuffisant pour estimer la variation.",
-        }
-
-    moy = float(hist.mean())
-    p25, p75 = [float(x) for x in np.percentile(hist, [25, 75])]
-    val_min, val_max = float(hist.min()), float(hist.max())
-
-    ecart_abs = valeur_courante - moy
-    ecart_pct = (ecart_abs / abs(moy) * 100.0) if abs(moy) > 1e-9 else 0.0
-
-    if abs(moy) > 1e-9:
-        variations_pct = (hist - moy).abs() / abs(moy) * 100.0
-        prob_variation_forte = float((variations_pct >= seuil_variation_pct).mean() * 100.0)
-    else:
-        prob_variation_forte = 0.0
-
-    prob_inferieur_ou_egal = float((hist <= valeur_courante).mean() * 100.0)
-
-    if ecart_pct <= -seuil_variation_pct:
-        tendance = f"en retrait notable ({ecart_pct:+.1f}% vs moyenne des années précédentes : {moy:.2f})"
-    elif ecart_pct >= seuil_variation_pct:
-        tendance = f"en hausse notable ({ecart_pct:+.1f}% vs moyenne des années précédentes : {moy:.2f})"
-    else:
-        tendance = f"proche de la normale des années précédentes ({ecart_pct:+.1f}% vs moyenne : {moy:.2f})"
-
-    message = (
-        f"Sur {len(hist)} année(s) antérieure(s) (décade {decade} à {zone_nom}), "
-        f"la valeur est {tendance}. Intervalle typique (P25–P75) : [{p25:.2f} ; {p75:.2f}] "
-        f"(plage : {val_min:.2f} à {val_max:.2f}). "
-        f"Fréquence historique d'un écart ≥ ±{seuil_variation_pct:.0f}% : {prob_variation_forte:.0f}% "
-        f"(rang inférieur ou égal : {prob_inferieur_ou_egal:.0f}%)."
-    )
-
-    return {
-        "disponible": True,
-        "moyenne": moy,
-        "p25": p25,
-        "p75": p75,
-        "min": val_min,
-        "max": val_max,
-        "prob_variation_forte": prob_variation_forte,
-        "prob_inferieur_ou_egal": prob_inferieur_ou_egal,
-        "message": message,
-    }
-
-
-def simuler_annee_decade(
-    df_zone: pd.DataFrame,
-    base_etat: dict[int, dict[str, float]],
-    clf,
-    reg,
-    zone_nom: str,
-    annee: int,
-    type_label: str,
-    params: dict[str, float],
-) -> tuple[list[dict], dict[int, dict[str, float]]]:
-    lignes = []
-    prev_ndvi = None
-    prev_pluie = None
-    etat_annee_courante: dict[int, dict[str, float]] = {}
-
-    for d in sorted(base_etat.keys()):
-        base_prev = base_etat[d]
-
-        pluie_sim = max(0.0, base_prev["pluie_10d"] * params["pluie_mult"])
-        et0_sim = max(0.1, base_prev["et0_10d"] * params["et0_mult"])
-        t_air_sim = base_prev["t_air"] + params["t_air_delta"]
-        lst_sim = base_prev["LST"] + params["lst_delta"]
-        ndvi_sim = float(np.clip(base_prev["NDVI"] * params["ndvi_mult"], -1.0, 1.0))
-        ndwi_sim = float(np.clip(base_prev["NDWI"] + params["ndwi_delta"], -1.0, 1.0))
-        bilan_sim = pluie_sim - et0_sim
-
-        ndvi_lag1 = ndvi_sim if prev_ndvi is None else prev_ndvi
-        pluie_lag1 = pluie_sim if prev_pluie is None else prev_pluie
+    if annee_max_excluse is not None and "
