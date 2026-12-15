@@ -145,7 +145,12 @@ def enrichir_variations_historiques(df: pd.DataFrame) -> pd.DataFrame:
 
 @st.cache_data
 def load_dataset():
-    for path in ["data/demo_agro_sat.csv", "demo_agro_sat.csv"]:
+    for path in [
+        "data/demo_agro_sat_2026.csv",
+        "demo_agro_sat_2026.csv",
+        "data/demo_agro_sat.csv",
+        "demo_agro_sat.csv",
+    ]:
         if os.path.exists(path):
             df = pd.read_csv(path)
             if "zone_nom" not in df.columns and "zone_id" in df.columns:
@@ -359,17 +364,13 @@ def construire_serie_combinee_avec_projections(
     scenario_nom: str,
     inclure_2026_precedent: bool = True,
 ) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
-    """
-    Inclut les données jusqu'en 2026 comme année précédente (`N-1`) avant les projections futures (`>= 2027`).
-    Retourne (df_precedent_et_hist, df_proj_futures, df_combine).
-    """
     params = SCENARIOS_FUTURS[scenario_nom]
     df_zone = df_hist[df_hist["zone_nom"] == zone_nom].sort_values(["annee", "decade"]).copy()
 
     hist_clean = df_zone.copy()
     hist_clean["type_donnee"] = np.where(
         hist_clean["annee"] == 2026,
-        "Précédent (2026 réel)",
+        "Précédent (2026)",
         "Historique (Réel)",
     )
     hist_clean["proba_stress_pct"] = np.where(
@@ -402,7 +403,21 @@ def construire_serie_combinee_avec_projections(
     lignes_2026_estimees: list[dict] = []
     a_2026_dans_hist = not hist_clean[hist_clean["annee"] == 2026].empty
 
-    if inclure_2026_precedent and not a_2026_dans_hist and etat_base:
+    if a_2026_dans_hist:
+        df_2026 = hist_clean[hist_clean["annee"] == 2026]
+        etat_n_moins_1 = dict(etat_base)
+        for _, r in df_2026.iterrows():
+            d = int(r["decade"])
+            etat_n_moins_1[d] = {
+                "pluie_10d": float(r["pluie_10d"]),
+                "et0_10d": float(r["et0_10d"]),
+                "t_air": float(r["t_air"]),
+                "NDVI": float(r["NDVI"]),
+                "NDWI": float(r["NDWI"]),
+                "LST": float(r["LST"]),
+                "rendement_tha": float(r["rendement_tha"]),
+            }
+    elif inclure_2026_precedent and etat_base:
         df_2025 = hist_clean[hist_clean["annee"] == 2025]
         if not df_2025.empty:
             for _, r in df_2025.iterrows():
@@ -428,20 +443,6 @@ def construire_serie_combinee_avec_projections(
             params=params,
         )
         etat_n_moins_1 = etat_2026
-    elif a_2026_dans_hist:
-        df_2026 = hist_clean[hist_clean["annee"] == 2026]
-        etat_n_moins_1 = dict(etat_base)
-        for _, r in df_2026.iterrows():
-            d = int(r["decade"])
-            etat_n_moins_1[d] = {
-                "pluie_10d": float(r["pluie_10d"]),
-                "et0_10d": float(r["et0_10d"]),
-                "t_air": float(r["t_air"]),
-                "NDVI": float(r["NDVI"]),
-                "NDWI": float(r["NDWI"]),
-                "LST": float(r["LST"]),
-                "rendement_tha": float(r["rendement_tha"]),
-            }
     else:
         etat_n_moins_1 = dict(etat_base)
 
@@ -488,8 +489,7 @@ st.caption(
 df = load_dataset()
 if df is None or df.empty:
     st.error(
-        "Le fichier `data/demo_agro_sat.csv` est introuvable ou vide dans le dépôt. "
-        "Ajoutez-le depuis votre Google Drive (`dit_agri_dss_outputs/demo_agro_sat.csv`) pour activer la prédiction."
+        "Le fichier `data/demo_agro_sat_2026.csv` (ou `data/demo_agro_sat.csv`) est introuvable ou vide dans le dépôt."
     )
     st.stop()
 
@@ -509,11 +509,7 @@ if not zones_dispo:
 default_zone_idx = zones_dispo.index("Kousseri") if "Kousseri" in zones_dispo else 0
 zone_choisie = st.sidebar.selectbox("Commune / Zone", zones_dispo, index=default_zone_idx)
 
-inclure_2026 = st.sidebar.checkbox(
-    "Inclure 2026 comme précédent (N-1)",
-    value=True,
-    help="Utilise 2026 (réel si présent dans le CSV, sinon estimé selon le scénario) comme année précédente avant les projections.",
-)
+inclure_2026 = True
 
 annee_future = int(st.sidebar.selectbox("Année projetée", [2027, 2028, 2029, 2030]))
 scenario_choisi = st.sidebar.selectbox("Scénario climatique", list(SCENARIOS_FUTURS.keys()))
@@ -660,6 +656,13 @@ if not df_combine.empty:
 
     st.markdown("**Synthèse annuelle combinée (Historique + 2026 précédent + Projections)**")
     st.dataframe(df_annuel_combine, width="stretch")
+
+    st.download_button(
+        label="⬇️ Télécharger la série unifiée (CSV)",
+        data=df_combine.to_csv(index=False).encode("utf-8"),
+        file_name=f"serie_{zone_choisie.lower()}_2026_{annee_future}.csv",
+        mime="text/csv",
+    )
 
     with st.expander("Voir le détail décadaire complet (Historique + 2026 précédent + Projections)"):
         st.dataframe(df_combine, width="stretch")
