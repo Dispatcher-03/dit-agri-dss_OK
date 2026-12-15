@@ -424,4 +424,263 @@ def construire_serie_combinee_avec_projections(
                 "t_air": float(r["t_air"]),
                 "NDVI": float(r["NDVI"]),
                 "NDWI": float(r["NDWI"]),
-                "LST": float(
+                "LST": float(r["LST"]),
+                "rendement_tha": float(r["rendement_tha"]),
+            }
+    elif inclure_2026_precedent and etat_base:
+        df_2025 = hist_clean[hist_clean["annee"] == 2025]
+        if not df_2025.empty:
+            for _, r in df_2025.iterrows():
+                d = int(r["decade"])
+                if d in etat_base:
+                    etat_base[d] = {
+                        "pluie_10d": float(r["pluie_10d"]),
+                        "et0_10d": float(r["et0_10d"]),
+                        "t_air": float(r["t_air"]),
+                        "NDVI": float(r["NDVI"]),
+                        "NDWI": float(r["NDWI"]),
+                        "LST": float(r["LST"]),
+                        "rendement_tha": float(r["rendement_tha"]),
+                    }
+        lignes_2026_estimees, etat_2026 = simuler_annee_decade(
+            df_zone=df_zone,
+            base_etat=etat_base,
+            clf=clf,
+            reg=reg,
+            zone_nom=zone_nom,
+            annee=2026,
+            type_label="Historique 2026 estimé (base N-1)",
+            params=params,
+        )
+        etat_n_moins_1 = etat_2026
+    else:
+        etat_n_moins_1 = dict(etat_base)
+
+    df_2026_df = pd.DataFrame(lignes_2026_estimees)
+    df_precedent_et_hist = (
+        pd.concat([hist_clean, df_2026_df], ignore_index=True)
+        .sort_values(["annee", "decade"])
+        .reset_index(drop=True)
+    )
+
+    lignes_proj: list[dict] = []
+    debut_projection = 2027
+
+    if annee_cible >= debut_projection and etat_n_moins_1:
+        for an in range(debut_projection, int(annee_cible) + 1):
+            lignes_an, etat_annee_courante = simuler_annee_decade(
+                df_zone=df_precedent_et_hist,
+                base_etat=etat_n_moins_1,
+                clf=clf,
+                reg=reg,
+                zone_nom=zone_nom,
+                annee=an,
+                type_label=f"Projection estimée ({an})",
+                params=params,
+            )
+            lignes_proj.extend(lignes_an)
+            etat_n_moins_1 = etat_annee_courante
+
+    df_proj = pd.DataFrame(lignes_proj)
+    df_combine = (
+        pd.concat([df_precedent_et_hist, df_proj], ignore_index=True)
+        .sort_values(["annee", "decade"])
+        .reset_index(drop=True)
+    )
+    return df_precedent_et_hist, df_proj, df_combine
+
+
+try:
+    st.title("🌾 Système d'Aide à la Décision Agricole (DIT Agri DSS)")
+    st.caption(
+        "Anticipation du stress hydrique/thermique à t+1 et estimation du rendement (t/ha) — "
+        "Extrême-Nord Cameroun (décades 15 à 32)"
+    )
+
+    df = load_dataset()
+    if df is None or df.empty:
+        st.error(
+            "Le fichier `data/demo_agro_sat_2026.csv` (ou `data/demo_agro_sat.csv`) est introuvable ou vide dans le dépôt."
+        )
+        st.stop()
+
+    manquantes = [c for c in FEATURES + ["stress_t1", "rendement_tha", "zone_nom", "annee"] if c not in df.columns]
+    if manquantes:
+        st.error(f"Colonnes manquantes dans le jeu de données : {', '.join(manquantes)}")
+        st.stop()
+
+    clf, reg, model_source = load_models(df)
+
+    st.sidebar.header("Paramètres d'analyse")
+    zones_dispo = sorted(df["zone_nom"].dropna().unique().tolist())
+    if not zones_dispo:
+        st.error("Aucune commune / zone disponible dans le jeu de données.")
+        st.stop()
+
+    default_zone_idx = zones_dispo.index("Kousseri") if "Kousseri" in zones_dispo else 0
+    zone_choisie = st.sidebar.selectbox("Commune / Zone", zones_dispo, index=default_zone_idx)
+
+    inclure_2026 = True
+
+    annee_future = int(st.sidebar.selectbox("Année projetée", [2027, 2028, 2029, 2030]))
+    scenario_choisi = st.sidebar.selectbox("Scénario climatique", list(SCENARIOS_FUTURS.keys()))
+    decade_focus = int(
+        st.sidebar.slider(
+            "Décade d'inspection (15–32)",
+            15,
+            32,
+            22,
+            help=(
+                "Passez la souris pour voir la signification de chaque décade (15 à 32) : "
+                "15–18 = levée/semis ; 19–22 = croissance/tallage ; 23–26 = floraison/reproduction ; "
+                "27–32 = remplissage/maturation/récoltes."
+            ),
+        )
+    )
+    st.sidebar.caption(f"ℹ️ {formater_aide_decade(decade_focus)}")
+
+    df_precedent_et_hist, df_proj, df_combine = construire_serie_combinee_avec_projections(
+        df_hist=df,
+        clf=clf,
+        reg=reg,
+        zone_nom=zone_choisie,
+        annee_cible=annee_future,
+        scenario_nom=scenario_choisi,
+        inclure_2026_precedent=inclure_2026,
+    )
+
+    df_reel_zone = df_precedent_et_hist[df_precedent_et_hist["zone_nom"] == zone_choisie].sort_values(["annee", "decade"])
+    with st.expander(f"Données historiques et récentes (jusqu'à 2026) — {zone_choisie} : déroulante", expanded=False):
+        if not df_reel_zone.empty:
+            df_hist_annuel = (
+                df_reel_zone.groupby(["annee", "type_donnee"], as_index=False)
+                .agg(
+                    rendement_moy_tha=("rendement_tha", "mean"),
+                    pluie_cumulee_mm=("pluie_10d", "sum"),
+                    bilan_cumule_mm=("bilan_hydrique_10d", "sum"),
+                    ndvi_moy=("NDVI", "mean"),
+                    lst_moy=("LST", "mean"),
+                )
+                .sort_values("annee")
+            )
+            df_hist_annuel["rendement_moy_tha"] = df_hist_annuel["rendement_moy_tha"].round(2)
+            df_hist_annuel["pluie_cumulee_mm"] = df_hist_annuel["pluie_cumulee_mm"].round(1)
+            df_hist_annuel["bilan_cumule_mm"] = df_hist_annuel["bilan_cumule_mm"].round(1)
+            df_hist_annuel["ndvi_moy"] = df_hist_annuel["ndvi_moy"].round(3)
+            df_hist_annuel["lst_moy"] = df_hist_annuel["lst_moy"].round(1)
+
+            st.markdown("**Synthèse annuelle (Série jusqu'à 2026)**")
+            afficher_dataframe_compatible(df_hist_annuel)
+
+            st.markdown("**Détail décadaire (Série jusqu'à 2026)**")
+            afficher_dataframe_compatible(df_reel_zone)
+        else:
+            st.warning(f"Aucune donnée antérieure disponible pour {zone_choisie}.")
+
+    st.divider()
+
+    st.subheader(f"📊 Tableau de bord — Projections jusqu'en {annee_future} & Série unifiée ({zone_choisie})")
+    st.info(
+        f"**Simulation exploratoire par scénarios (2027–{annee_future}) — {zone_choisie}** : "
+        f"2026 sert de référence précédente (`N-1`), puis chaque année suivante est simulée en chaîne "
+        f"sous le scénario *« {scenario_choisi} »* (à titre exploratoire, distinct des métriques validées sur le passé)."
+    )
+
+    df_annee_cible = (
+        df_proj[df_proj["annee"] == annee_future].sort_values("decade")
+        if not df_proj.empty and "annee" in df_proj.columns
+        else pd.DataFrame()
+    )
+
+    if not df_annee_cible.empty:
+        sel_dec = df_annee_cible[df_annee_cible["decade"] == decade_focus]
+        row_p = sel_dec.iloc[0] if not sel_dec.empty else df_annee_cible.iloc[0]
+        decade_affichee = int(row_p["decade"])
+
+        var_n1_txt = (
+            f"vs N-1 : {row_p['rendement_tha_var_prev_pct']:+.1f}%"
+            if pd.notna(row_p.get("rendement_tha_var_prev_pct"))
+            else f"Déc. {decade_affichee} : {row_p['rendement_tha']:.2f} t/ha"
+        )
+
+        col1, col2, col3, col4 = st.columns(4)
+        col1.metric(
+            f"Risque stress t+1 ({annee_future}, déc. {decade_affichee})",
+            "ÉLEVÉ (Alerte)" if int(row_p["stress_t1"]) == 1 else "FAIBLE / NORMAL",
+            f"{row_p['proba_stress_pct']:.1f}% proba",
+        )
+        col2.metric(
+            f"Rendement moyen ({annee_future})",
+            f"{df_annee_cible['rendement_tha'].mean():.2f} t/ha",
+            var_n1_txt,
+        )
+        col3.metric(
+            f"Décades en alerte ({annee_future})",
+            f"{int(df_annee_cible['stress_t1'].sum())} / {len(df_annee_cible)}",
+            f"Bilan déc. {decade_affichee} : {row_p['bilan_hydrique_10d']:.1f} mm",
+        )
+        col4.metric(
+            f"NDVI / LST (déc. {decade_affichee})",
+            f"{row_p['NDVI']:.2f} / {row_p['LST']:.1f} °C",
+            f"Source modèle : {model_source}",
+        )
+
+        diag_proj = analyser_variation_historique(
+            df=df_precedent_et_hist,
+            zone_nom=zone_choisie,
+            decade=decade_affichee,
+            valeur_courante=float(row_p["rendement_tha"]),
+            colonne="rendement_tha",
+            annee_max_excluse=None,
+            seuil_variation_pct=15.0,
+        )
+        if diag_proj["disponible"]:
+            st.caption(f"📈 **Comparaison aux années précédentes (décade {decade_affichee}, t/ha)** — {diag_proj['message']}")
+    else:
+        st.warning("Aucune projection générée pour les paramètres sélectionnés.")
+
+    st.divider()
+
+    st.subheader(f"Série unifiée (Historique jusqu'à 2026 + Projections {annee_future}) — {zone_choisie}")
+    if not df_combine.empty:
+        df_annuel_combine = (
+            df_combine.groupby(["annee", "type_donnee"], as_index=False)
+            .agg(
+                rendement_moy_tha=("rendement_tha", "mean"),
+                pluie_cumulee_mm=("pluie_10d", "sum"),
+                bilan_cumule_mm=("bilan_hydrique_10d", "sum"),
+                decades_alerte=("stress_t1", "sum"),
+            )
+            .sort_values("annee")
+        )
+        df_annuel_combine["rendement_moy_tha"] = df_annuel_combine["rendement_moy_tha"].round(2)
+        df_annuel_combine["pluie_cumulee_mm"] = df_annuel_combine["pluie_cumulee_mm"].round(1)
+        df_annuel_combine["bilan_cumule_mm"] = df_annuel_combine["bilan_cumule_mm"].round(1)
+
+        c_left, c_right = st.columns(2)
+        with c_left:
+            st.markdown("**Rendement moyen annuel (t/ha) — Antérieur, 2026 & Projeté**")
+            st.line_chart(df_annuel_combine.set_index("annee")[["rendement_moy_tha"]])
+        with c_right:
+            st.markdown("**Pluie cumulée annuelle (mm) — Antérieur, 2026 & Projeté**")
+            st.line_chart(df_annuel_combine.set_index("annee")[["pluie_cumulee_mm"]])
+
+        st.markdown("**Synthèse annuelle combinée (Série jusqu'à 2026 + Projections)**")
+        afficher_dataframe_compatible(df_annuel_combine)
+
+        st.download_button(
+            label="⬇️ Télécharger la série unifiée (CSV)",
+            data=df_combine.to_csv(index=False).encode("utf-8"),
+            file_name=f"serie_{zone_choisie.lower()}_2026_{annee_future}.csv",
+            mime="text/csv",
+        )
+
+        with st.expander("Voir le détail décadaire complet (Série jusqu'à 2026 + Projections)"):
+            afficher_dataframe_compatible(df_combine)
+    else:
+        st.warning("Aucune donnée combinée à afficher.")
+except Exception as exc:
+    st.error(f"Erreur d'exécution de l'application : {exc}")
+    st.exception(exc)
+
+```
