@@ -177,4 +177,118 @@ def load_models(df):
     reg = RandomForestRegressor(n_estimators=150, random_state=42)
     reg.fit(train_df[FEATURES], train_df["rendement_tha"])
 
-    min_an = int(train_df["annee"].min
+    min_an = int(train_df["annee"].min())
+    max_an = int(train_df["annee"].max())
+    return clf, reg, f"RandomForest (entraîné sur {min_an}–{max_an})"
+
+
+def analyser_variation_historique(
+    df: pd.DataFrame,
+    zone_nom: str,
+    decade: int,
+    valeur_courante: float,
+    colonne: str = "rendement_tha",
+    annee_max_excluse: int | None = None,
+    seuil_variation_pct: float = 15.0,
+) -> dict:
+    """
+    Calcule un intervalle historique et une probabilité empirique de variation
+    à partir de toutes les années précédentes disponibles pour une commune et une décade données.
+    """
+    masque = (df["zone_nom"] == zone_nom) & (df["decade"] == decade)
+    if annee_max_excluse is not None and "annee" in df.columns:
+        masque = masque & (df["annee"] < annee_max_excluse)
+
+    hist = df.loc[masque, colonne].dropna()
+    if hist.empty:
+        return {
+            "disponible": False,
+            "message": "Historique antérieur insuffisant pour estimer la variation.",
+        }
+
+    moy = float(hist.mean())
+    p25, p75 = [float(x) for x in np.percentile(hist, [25, 75])]
+    val_min, val_max = float(hist.min()), float(hist.max())
+
+    ecart_abs = valeur_courante - moy
+    ecart_pct = (ecart_abs / abs(moy) * 100.0) if abs(moy) > 1e-9 else 0.0
+
+    if abs(moy) > 1e-9:
+        variations_pct = (hist - moy).abs() / abs(moy) * 100.0
+        prob_variation_forte = float((variations_pct >= seuil_variation_pct).mean() * 100.0)
+    else:
+        prob_variation_forte = 0.0
+
+    prob_inferieur_ou_egal = float((hist <= valeur_courante).mean() * 100.0)
+
+    if ecart_pct <= -seuil_variation_pct:
+        tendance = f"en retrait notable ({ecart_pct:+.1f}% vs moyenne des années précédentes : {moy:.2f})"
+    elif ecart_pct >= seuil_variation_pct:
+        tendance = f"en hausse notable ({ecart_pct:+.1f}% vs moyenne des années précédentes : {moy:.2f})"
+    else:
+        tendance = f"proche de la normale des années précédentes ({ecart_pct:+.1f}% vs moyenne : {moy:.2f})"
+
+    message = (
+        f"Sur {len(hist)} année(s) antérieure(s) (décade {decade} à {zone_nom}), "
+        f"la valeur est {tendance}. Intervalle typique (P25–P75) : [{p25:.2f} ; {p75:.2f}] "
+        f"(plage : {val_min:.2f} à {val_max:.2f}). "
+        f"Fréquence historique d'un écart ≥ ±{seuil_variation_pct:.0f}% : {prob_variation_forte:.0f}% "
+        f"(rang inférieur ou égal : {prob_inferieur_ou_egal:.0f}%)."
+    )
+
+    return {
+        "disponible": True,
+        "moyenne": moy,
+        "p25": p25,
+        "p75": p75,
+        "min": val_min,
+        "max": val_max,
+        "prob_variation_forte": prob_variation_forte,
+        "prob_inferieur_ou_egal": prob_inferieur_ou_egal,
+        "message": message,
+    }
+
+
+def construire_serie_combinee_avec_projections(
+    df_hist: pd.DataFrame,
+    clf,
+    reg,
+    zone_nom: str,
+    annee_cible: int,
+    scenario_nom: str,
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """
+    Construit une projection chaînée année par année depuis la dernière année réelle
+    jusqu'à `annee_cible` (chaque année N utilise l'année N-1 estimée en attendant les données réelles),
+    puis retourne (df_projections_uniquement, df_combine_historique_et_futur).
+    """
+    params = SCENARIOS_FUTURS[scenario_nom]
+    df_zone = df_hist[df_hist["zone_nom"] == zone_nom].sort_values(["annee", "decade"]).copy()
+
+    hist_clean = df_zone.copy()
+    hist_clean["type_donnee"] = "Historique (Réel)"
+    hist_clean["proba_stress_pct"] = np.where(
+        hist_clean["stress_t1"].notna(),
+        np.where(hist_clean["stress_t1"] == 1, 80.0, 20.0),
+        np.nan,
+    )
+
+    ref_decade = (
+        df_zone.groupby("decade", as_index=False)[
+            ["pluie_10d", "et0_10d", "t_air", "NDVI", "NDWI", "LST", "rendement_tha"]
+        ]
+        .mean()
+        .sort_values("decade")
+    )
+
+    derniere_annee_reelle = int(df_zone["annee"].max()) if not df_zone.empty else 2025
+    debut_projection = max(derniere_annee_reelle + 1, 2027)
+
+    lignes_proj = []
+
+    if annee_cible >= debut_projection:
+        etat_n_moins_1 = {
+            int(r["decade"]): {
+                "pluie_10d": float(r["pluie_10d"]),
+                "et0_10d": float(r["et0_10d"]),
+                "t_air": float(r["t_air"]),
