@@ -169,4 +169,30 @@ def load_models(df):
 
     train_df = df[df["annee"] < annee_cutoff].dropna(subset=FEATURES + ["stress_t1", "rendement_tha"])
     if train_df.empty:
-        train_df
+        train_df = df.dropna(subset=FEATURES + ["stress_t1", "rendement_tha"])
+
+    clf = RandomForestClassifier(n_estimators=150, random_state=42, class_weight="balanced")
+    clf.fit(train_df[FEATURES], train_df["stress_t1"])
+
+    reg = RandomForestRegressor(n_estimators=150, random_state=42)
+    reg.fit(train_df[FEATURES], train_df["rendement_tha"])
+
+    min_an = int(train_df["annee"].min())
+    max_an = int(train_df["annee"].max())
+    return clf, reg, f"RandomForest (entraîné sur {min_an}–{max_an})"
+
+
+def analyser_variation_historique(
+    df: pd.DataFrame,
+    zone_nom: str,
+    decade: int,
+    valeur_courante: float,
+    colonne: str = "rendement_tha",
+    annee_max_excluse: int | None = None,
+    seuil_variation_pct: float = 15.0,
+) -> dict:
+    """
+    Calcule un intervalle historique et une probabilité empirique de variation
+    à partir de toutes les années précédentes disponibles pour une commune et une décade données.
+    """
+    masque = (df["zone_nom"] == zone
